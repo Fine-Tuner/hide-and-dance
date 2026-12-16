@@ -1,0 +1,5 @@
+.godot/
+build/
+server/lobby/.wrangler/
+node_modules/
+.claude/

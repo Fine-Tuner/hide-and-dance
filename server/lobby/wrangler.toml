@@ -1,0 +1,18 @@
+# 숨바꼭질 댄스파티 로비(시그널링) 서버 — Cloudflare Workers + Durable Objects (무료 플랜)
+# 로컬 실행: npx wrangler dev      배포: npx wrangler deploy
+name = "hide-and-dance-lobby"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+# 무료 플랜은 SQLite 기반 Durable Object만 쓸 수 있다
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Lobby"]
+
+# TURN 중계(직접 연결이 안 되는 네트워크용)를 쓰려면 아래 두 값을 비밀값으로 등록:
+#   npx wrangler secret put TURN_KEY_ID
+#   npx wrangler secret put TURN_KEY_API_TOKEN
