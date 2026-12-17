@@ -6,7 +6,7 @@ signal back_to_menu
 
 const JOY_R := 34.0 ## 조이스틱 반경 (화면 픽셀)
 const TAP_SLOP := 14.0 ## 이보다 덜 움직이고 뗀 터치는 탭
-const SOUND_R := 300.0
+const SOUND_R := 260.0
 const DARK := Color(0.15, 0.14, 0.23) ## 시야 밖 밝기 (지도는 흐릿하게 보인다)
 
 var font: Font
@@ -36,7 +36,7 @@ var stam := 100.0
 var exh := false
 var running := false
 var danger := 0
-var vr := 104.0
+var vr := 84.0
 var final_on := false
 var input_acc := 0.0
 var last_dir := Vector2(99, 99)
@@ -60,6 +60,7 @@ var joy_vec := Vector2.ZERO
 var tap_index := -1
 var tap_pos := Vector2.ZERO
 var joy_draw: Node2D
+var wt := WebTouch.new() ## 웹 모바일: 브라우저 터치를 직접 받는다 (아이폰 대응)
 
 # HUD
 var hud: CanvasLayer
@@ -142,6 +143,11 @@ func _ready() -> void:
 	cam.position_smoothing_speed = 7.0
 	add_child(cam)
 	_build_hud()
+	wt.setup()
+	if wt.ok and is_touch:
+		# 버튼은 브라우저 터치로 직접 처리한다 (엔진 쪽 터치는 아이폰에서 불안정)
+		act_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		run_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	get_viewport().size_changed.connect(_relayout)
 	_relayout()
 	Net.round_started.connect(_on_round_started)
@@ -439,6 +445,7 @@ func _process(delta: float) -> void:
 	marks_layer.queue_redraw()
 	cue_draw.queue_redraw()
 	_heartbeat(delta)
+	_poll_web_touch()
 	# 조준: PC는 마우스
 	var aim := Vector2.ZERO
 	if role == "seeker" and not is_touch and chars.has(my_id) and Time.get_ticks_msec() / 1000.0 - mouse_t < 2.5:
@@ -472,7 +479,7 @@ func _process(delta: float) -> void:
 	_update_stamina()
 
 
-## 도망자: 술래가 가까우면 붉은 맥박 + 심장 소리 (300/190/110px 세 단계)
+## 도망자: 술래가 가까우면 붉은 맥박 + 심장 소리 (260/170/90px 세 단계)
 func _heartbeat(delta: float) -> void:
 	var mat := vignette.material as ShaderMaterial
 	if role != "hider" or not alive or danger <= 0 or phase != GameServer.Phase.PLAYING:
@@ -532,6 +539,52 @@ func _draw_cues() -> void:
 			cue_draw.draw_arc(pos, rr, PI - 0.6, PI + 0.6, 6, col, 1.0)
 
 
+## 브라우저 터치 상태를 읽어 조이스틱·달리기·버튼·탭에 반영한다
+func _poll_web_touch() -> void:
+	if not wt.ok:
+		return
+	if not is_touch and wt.touch_count() > 0:
+		is_touch = true
+		act_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		run_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_relayout()
+	var on := visible and hud.visible
+	wt.set_enabled(on)
+	if not on:
+		return
+	var vs := get_viewport().get_visible_rect().size
+	var playing := alive and role != "spectator"
+	var joy_zone := Rect2()
+	if playing:
+		joy_zone = Rect2(0, 0.5, 0.6, 0.5) if vs.y > vs.x else Rect2(0, 0.15, 0.45, 0.85)
+	var act_r := Rect2()
+	var run_r := Rect2()
+	if act_btn.visible:
+		var r := act_btn.get_global_rect().grow(6)
+		act_r = Rect2(r.position / vs, r.size / vs)
+	if run_btn.visible:
+		var r2 := run_btn.get_global_rect().grow(6)
+		run_r = Rect2(r2.position / vs, r2.size / vs)
+	wt.set_zones(joy_zone, act_r, run_r)
+	if wt.joy_active() and playing:
+		var pts := wt.joy_points()
+		joy_center = pts[0] * vs
+		joy_vec = ((pts[1] - pts[0]) * vs / JOY_R).limit_length(1.0)
+		joy_index = 0
+	else:
+		joy_index = -1
+		joy_vec = Vector2.ZERO
+	run_held = wt.run_held() and playing
+	run_btn.modulate = Color(1.4, 1.4, 1.6) if run_held else Color.WHITE
+	for _i in wt.take_acts():
+		if playing:
+			Net.send_action(0)
+			act_btn.modulate = Color(1.5, 1.5, 1.5)
+			create_tween().tween_property(act_btn, "modulate", Color.WHITE, 0.15)
+	for p: Vector2 in wt.take_taps():
+		_tap_world(p * vs, false)
+
+
 func _screen_to_world(p: Vector2) -> Vector2:
 	return get_viewport().get_canvas_transform().affine_inverse() * p
 
@@ -559,6 +612,8 @@ func _tap_world(screen_pos: Vector2, move_only: bool) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not visible or not hud.visible:
 		return
+	if wt.ok and (event is InputEventScreenTouch or event is InputEventScreenDrag):
+		return # 웹에서는 브라우저 터치를 직접 받는다 (_poll_web_touch)
 	if event is InputEventScreenTouch:
 		if not is_touch:
 			is_touch = true
@@ -610,7 +665,7 @@ func _draw_joy() -> void:
 	if not is_touch or not hud.visible or not alive or role == "spectator":
 		return
 	var vs := get_viewport().get_visible_rect().size
-	var c := joy_center if joy_index >= 0 else Vector2(64, vs.y - (110.0 if vs.y > vs.x else 70.0))
+	var c := joy_center if joy_index >= 0 else Vector2(70, vs.y - (130.0 if vs.y > vs.x else 80.0))
 	var a := 0.55 if joy_index >= 0 else 0.25
 	joy_draw.draw_circle(c, JOY_R, Color(1, 1, 1, a * 0.25))
 	joy_draw.draw_arc(c, JOY_R, 0.0, TAU, 32, Color(1, 1, 1, a), 1.5)

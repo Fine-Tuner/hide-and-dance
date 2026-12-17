@@ -20,14 +20,14 @@ const EXHAUST_SPEED_HIDER := 24.0
 const EXHAUST_SPEED_SEEKER := 40.0
 const RUN_RESUME := 35.0 # 탈진 뒤 이만큼 차야 다시 달릴 수 있다
 # 시야 (어몽어스식, 벽에 가림)
-const VR_SEEKER := 128.0
-const VR_SEEKER_FINAL := 144.0
-const VR_SEEKER_STUN := 64.0
-const VR_HIDER := 104.0
+const VR_SEEKER := 96.0
+const VR_SEEKER_FINAL := 112.0
+const VR_SEEKER_STUN := 52.0
+const VR_HIDER := 84.0
 const LAMP_R := 40.0 # 가로등 불빛 안 사람은
-const LAMP_BONUS := 40.0 # 시야 +40까지 보인다
-const SOUND_R := 300.0 # 흥 음악이 들리는 거리 = 심장 박동이 시작되는 거리
-const STEP_R := 160.0 # 달리는 발소리가 보이는 거리
+const LAMP_BONUS := 32.0 # 시야 +40까지 보인다
+const SOUND_R := 260.0 # 흥 음악이 들리는 거리 = 심장 박동이 시작되는 거리
+const STEP_R := 140.0 # 달리는 발소리가 보이는 거리
 # 라운드
 const NPC_COUNT := 40
 const HOT_RATIO := 0.6 # NPC 목적지 중 명소 비율
@@ -38,7 +38,7 @@ const FINAL_TIME := 30.0 # 통금: 사이렌, 흥 빨리, 술래 시야 넓게
 const LAST_PUSH := 12.0 # 남은 12초: 생존자 흥 최소 75
 const EARLY_MIN := 35.0
 # 총
-const GUN_RANGE := 128.0 # = 술래 시야. 안 보이는 사람은 맞지 않는다
+const GUN_RANGE := 96.0 # = 술래 시야. 안 보이는 사람은 맞지 않는다
 const GUN_COOLDOWN := 0.9
 const GUN_HIT_R := 9.0
 const BODY := Vector2(0, -10) # 총알 높이: 발 위 10px (몸통)
@@ -921,5 +921,5 @@ func _send_snapshots() -> void:
 			# 심장 박동 단계: 술래가 300/190/110px 안 (벽 너머라도 느낀다)
 			if me_e.kind == Kind.HIDER and seeker != null and me_e.alive:
 				var d := me_e.pos.distance_to(seeker.pos)
-				me["danger"] = 3 if d <= 110.0 else (2 if d <= 190.0 else (1 if d <= SOUND_R else 0))
+				me["danger"] = 3 if d <= 90.0 else (2 if d <= 170.0 else (1 if d <= SOUND_R else 0))
 		Net.send_to(p, "cl_snap", [data, me])

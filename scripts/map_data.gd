@@ -8,8 +8,8 @@ class_name MapData
 
 const TILE := 16
 const CHAR_R := 5.0
-const VISION_R := 112.0 ## 어몽어스식 원형 시야 반경
-const BUSH_R := 40.0 ## 수풀 속 가만히 있는 사람은 이 거리 안에서만 보인다
+const VISION_R := 90.0 ## 어몽어스식 원형 시야 반경
+const BUSH_R := 34.0 ## 수풀 속 가만히 있는 사람은 이 거리 안에서만 보인다
 const MAP_FILES: Array[String] = ["gyeongbokgung", "hongdae", "gangnam_station", "haeundae", "namsan"]
 const WALK := ".=:%P"
 
