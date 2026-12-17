@@ -253,10 +253,10 @@ static func blocks_bullet(p: Vector2) -> bool:
 	return blocks_bullet_tile(tile_at(p))
 
 
-## 두 점 사이에 벽이 없나 (4px 간격으로 훑는다)
+## 두 점 사이에 벽이 없나 (6px 간격으로 훑는다. 벽은 16px 칸이라 건너뛰지 않는다)
 static func has_los(a: Vector2, b: Vector2) -> bool:
 	var d := b - a
-	var n := ceili(d.length() / 4.0)
+	var n := ceili(d.length() / 6.0)
 	for i in range(1, n):
 		if blocks_sight(tile_at(a + d * (float(i) / float(n)))):
 			return false

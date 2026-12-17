@@ -344,8 +344,7 @@ func _on_event(ev: Dictionary) -> void:
 			if d <= SOUND_R:
 				Sfx.play("music", 1.0 - d / SOUND_R * 0.75)
 				# 안 보이는 곳이면 방향 표시
-				var who: CharNode = chars.get(int(ev.get("id", 0)))
-				if who == null or not who.visible:
+				if not bool(ev.get("seen", false)):
 					cues.append([p, 0.0])
 		"shot":
 			var a := Vector2(float(ev["x0"]), float(ev["y0"]))
@@ -443,7 +442,7 @@ func _process(delta: float) -> void:
 	# 조준: PC는 마우스
 	var aim := Vector2.ZERO
 	if role == "seeker" and not is_touch and chars.has(my_id) and Time.get_ticks_msec() / 1000.0 - mouse_t < 2.5:
-		aim = get_global_mouse_position() - (chars[my_id] as CharNode).position
+		aim = get_global_mouse_position() - ((chars[my_id] as CharNode).position + Vector2(0, -10))
 	# 이동: 키보드 > 조이스틱 > 탭한 곳
 	var dir := Vector2.ZERO
 	if alive and role != "spectator":
@@ -551,7 +550,8 @@ func _tap_world(screen_pos: Vector2, move_only: bool) -> void:
 		return
 	var wp := _screen_to_world(screen_pos)
 	if role == "seeker" and not move_only and chars.has(my_id):
-		Net.send_action(0, wp - (chars[my_id] as CharNode).position)
+		# 총은 몸 높이(발 위 10px)에서 나간다
+		Net.send_action(0, wp - ((chars[my_id] as CharNode).position + Vector2(0, -10)))
 	else:
 		move_target = MapData.resolve(wp)
 

@@ -40,7 +40,8 @@ const EARLY_MIN := 35.0
 # 총
 const GUN_RANGE := 128.0 # = 술래 시야. 안 보이는 사람은 맞지 않는다
 const GUN_COOLDOWN := 0.9
-const GUN_HIT_R := 8.0
+const GUN_HIT_R := 9.0
+const BODY := Vector2(0, -10) # 총알 높이: 발 위 10px (몸통)
 const STUN_TIME := 2.0
 const STUN_REPEAT := 3.5 # 12초 안에 또 헛방이면
 const STUN_REPEAT_WINDOW := 12.0
@@ -91,6 +92,8 @@ class Ent:
 	var pending_emote := 0
 	var pending_t := 0.0
 	var last_miss := -100.0
+	var step_t := 0.0 # 발소리 표시 간격
+	var seen_at := {} # 봇 술래: 의심 대상을 마지막으로 본 곳
 	# 봇 술래용
 	var suspicion := {}
 
@@ -248,6 +251,17 @@ func start_round() -> void:
 			h.name = "AI 도망자"
 	for _n in NPC_COUNT:
 		_new_ent(Kind.NPC, take_spot.call(rng.randf() < HOT_RATIO))
+	# id 순서로 도망자를 알아낼 수 없게 섞는다
+	var all: Array = ents.values()
+	var ids: Array = range(all.size())
+	ids.shuffle()
+	ents.clear()
+	for i in all.size():
+		var e: Ent = all[i]
+		e.id = 100 + int(ids[i]) * 7 + rng.randi_range(0, 6)
+		while ents.has(e.id):
+			e.id += 1
+		ents[e.id] = e
 	for e: Ent in ents.values():
 		if e.kind != Kind.SEEKER:
 			e.outfit = rng.randi_range(0, OUTFITS - 1)
@@ -339,10 +353,10 @@ func can_see(viewer: Ent, e: Ent) -> bool:
 	if viewer == e:
 		return true
 	var vr := vision_r(viewer)
-	if MapData.near_lamp(e.pos, LAMP_R):
-		vr += LAMP_BONUS
 	var d := viewer.pos.distance_to(e.pos)
-	if d > vr:
+	if d > vr + LAMP_BONUS:
+		return false # 대부분 여기서 끝난다 (싸다)
+	if d > vr and not MapData.near_lamp(e.pos, LAMP_R):
 		return false
 	if MapData.is_bush(e.pos) and d > MapData.BUSH_R and e.emote == 0:
 		return false
@@ -434,10 +448,10 @@ func _start_emote(e: Ent, id: int, spread: bool = true) -> void:
 			s.suspicion[e.id] = float(s.suspicion.get(e.id, 0.0)) + 1.0
 	if e.kind == Kind.HIDER:
 		# 흥 음악: 300px 안이면 시야 밖에서도 들린다 (클라이언트가 방향 표시)
-		_broadcast_event({"type": "music", "x": e.pos.x, "y": e.pos.y, "id": e.id})
+		_send_music(e)
 		for s: Ent in ents.values():
 			if s.kind == Kind.SEEKER and s.bot and s.pos.distance_to(e.pos) < SOUND_R:
-				var guess := MapData.resolve(e.pos + Vector2(rng.randf_range(-60, 60), rng.randf_range(-50, 50)))
+				var guess := MapData.random_point_near(rng, e.pos, 0.0, 60.0)
 				s.path = MapData.find_path(s.pos, guess)
 				s.target = guess
 				s.wait = 0.0
@@ -472,10 +486,13 @@ func _seeker_shoot(s: Ent, dir: Vector2) -> void:
 	s.cooldown = GUN_COOLDOWN
 	s.aim = dir.angle()
 	s.facing = 1 if dir.x >= 0.0 else -1
-	var reach := GUN_RANGE
+	# 총은 몸 높이(발 위 10px)에서 몸 높이로 날아간다. 사거리 = 지금 시야 (보이면 맞힐 수 있다)
+	var range_now := maxf(GUN_RANGE, vision_r(s))
+	var origin := s.pos + BODY
+	var reach := range_now
 	var t := 8.0
-	while t < GUN_RANGE:
-		if MapData.blocks_bullet(s.pos + dir * t + Vector2(0, -4)):
+	while t < range_now:
+		if MapData.blocks_bullet(origin + dir * t + Vector2(0, 6)):
 			reach = t
 			break
 		t += 3.0
@@ -484,14 +501,14 @@ func _seeker_shoot(s: Ent, dir: Vector2) -> void:
 	for e: Ent in ents.values():
 		if e == s or not e.alive or not can_see(s, e):
 			continue
-		var v := e.pos - s.pos
+		var v := (e.pos + BODY) - origin
 		var along := v.dot(dir)
 		if along < 4.0 or along > best_t:
 			continue
 		if absf(v.cross(dir)) < GUN_HIT_R:
 			best = e
 			best_t = along
-	var end := s.pos + dir * best_t
+	var end := s.pos + dir * best_t # (클라이언트가 몸 높이로 그린다)
 	var hit := "none"
 	if best != null:
 		hit = "hider" if best.kind == Kind.HIDER else "npc"
@@ -528,6 +545,18 @@ func _seeker_shoot(s: Ent, dir: Vector2) -> void:
 		best.path.clear()
 		s.suspicion.erase(best.id)
 		_broadcast_event({"type": "miss", "x": best.pos.x, "y": best.pos.y, "dur": dur})
+
+
+## 흥 음악: 소리 반경(300) 안에 있는 사람에게만 보낸다. 정확한 위치 대신 ±24px 흐린 위치와 "보이는지"만.
+func _send_music(e: Ent) -> void:
+	var sk := _seeker()
+	for p: int in players.keys():
+		var me_e := _ent_of(p)
+		var viewer: Ent = me_e if me_e != null and me_e.alive else sk
+		if viewer == null or viewer == e or viewer.pos.distance_to(e.pos) > SOUND_R:
+			continue
+		var fuzz := Vector2(rng.randf_range(-24, 24), rng.randf_range(-24, 24))
+		Net.send_to(p, "cl_event", [{"type": "music", "x": e.pos.x + fuzz.x, "y": e.pos.y + fuzz.y, "seen": can_see(viewer, e)}])
 
 
 func _broadcast_event(ev: Dictionary) -> void:
@@ -590,6 +619,7 @@ func _physics_process(delta: float) -> void:
 
 func _step(e: Ent, delta: float) -> void:
 	e.cooldown = maxf(0.0, e.cooldown - delta)
+	e.step_t = maxf(0.0, e.step_t - delta)
 	if e.pending_emote != 0:
 		e.pending_t -= delta
 		if e.pending_t <= 0.0:
@@ -661,6 +691,11 @@ func _speed(e: Ent, delta: float, wants_move: bool) -> float:
 	var seeker := e.kind == Kind.SEEKER
 	var walk := SEEK if seeker else WALK
 	e.exhaust = maxf(0.0, e.exhaust - delta)
+	if phase == Phase.HIDING:
+		# 숨는 시간에는 마음껏 달려도 지치지 않는다
+		e.running = e.run_input and wants_move
+		e.stamina = 100.0
+		return RUN if e.running else walk
 	var can_run := e.exhaust <= 0.0 and (e.running or e.stamina >= RUN_RESUME)
 	e.running = e.run_input and wants_move and can_run and e.stamina > 0.0
 	if e.running:
@@ -745,6 +780,7 @@ func _bot_seeker(s: Ent, delta: float) -> Vector2:
 		if e == s or not e.alive or not can_see(s, e):
 			continue
 		var sus := float(s.suspicion.get(e.id, 0.0))
+		s.seen_at[e.id] = e.pos
 		if e.running:
 			sus += delta * 1.2
 		if e.emote != 0:
@@ -775,11 +811,18 @@ func _bot_seeker(s: Ent, delta: float) -> Vector2:
 			s.run_input = s.stamina > 40.0
 			s.path.clear()
 			return to.normalized()
-		# 안 보이면 마지막으로 본 곳까지 길찾기
+		# 안 보이면 마지막으로 본 곳까지 길찾기 (지금 어디 있는지는 모른다)
 		if s.path.is_empty():
-			s.path = MapData.find_path(s.pos, t.pos)
+			if not s.seen_at.has(best_id):
+				s.suspicion.erase(best_id) # 본 적 없는 곳은 모른다
+				return Vector2.ZERO
+			var last: Vector2 = s.seen_at[best_id]
+			if s.pos.distance_to(last) < 12.0:
+				s.suspicion[best_id] = float(s.suspicion[best_id]) * 0.5 # 놓쳤다
+			else:
+				s.path = MapData.find_path(s.pos, last)
 			if s.path.is_empty():
-				s.suspicion.erase(best_id)
+				s.suspicion[best_id] = float(s.suspicion[best_id]) * 0.5
 	# 순찰 (또는 소리·추격 경로)
 	if s.wait > 0.0:
 		s.wait -= delta
@@ -833,11 +876,16 @@ func _send_snapshots() -> void:
 		for e: Ent in ents.values():
 			if not e.alive:
 				continue
-			if viewer != null and not can_see(viewer, e):
+			var hidden := viewer != null and not can_see(viewer, e)
+			if viewer != null and viewer.kind == Kind.SEEKER and phase == Phase.HIDING and e != viewer:
+				hidden = true # 숨는 시간: 술래는 눈을 감고 있다
+			if hidden:
 				if e.kind != Kind.NPC or MapData.is_bush(e.pos):
 					var d := viewer.pos.distance_to(e.pos)
-					if viewer.kind == Kind.SEEKER and e.kind == Kind.HIDER and e.running and d <= STEP_R:
-						marks.append([e.pos.x, e.pos.y, 0])
+					if viewer.kind == Kind.SEEKER and e.kind == Kind.HIDER and e.running and d <= STEP_R and phase == Phase.PLAYING:
+						if e.step_t <= 0.0:
+							e.step_t = 0.5
+							marks.append([e.pos.x + rng.randf_range(-20, 20), e.pos.y + rng.randf_range(-20, 20), 0])
 					elif MapData.is_bush(e.pos) and e.moving and d <= vision_r(viewer) \
 							and MapData.has_los(viewer.pos + Vector2(0, -6), e.pos + Vector2(0, -6)):
 						marks.append([e.pos.x, e.pos.y, 1])

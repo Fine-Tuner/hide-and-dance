@@ -183,8 +183,9 @@ func send_start() -> void:
 
 
 func _online() -> bool:
-	return multiplayer.multiplayer_peer != null \
-		and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
+	var p := multiplayer.multiplayer_peer
+	return p != null and not (p is OfflineMultiplayerPeer) and not multiplayer.is_server() \
+		and p.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
 
 
 @rpc("any_peer", "call_remote", "reliable")
