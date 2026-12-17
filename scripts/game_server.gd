@@ -3,7 +3,7 @@ class_name GameServer
 ## 권한 시뮬레이션. 온라인에서는 전용 서버에서, 솔로에서는 내 브라우저 안에서 돈다.
 
 const WALK := 34.0
-const SEEK := 52.0
+const SEEK := 66.0
 const NPC_COUNT := 34
 const ROUND_TIME := 150.0
 const HIDE_TIME := 7.0
@@ -12,6 +12,9 @@ const EARLY_MIN := 35.0
 const CATCH_RANGE := 24.0
 const CLICK_RANGE := 46.0
 const CATCH_COOLDOWN := 0.6
+const GUN_RANGE := 175.0 # 총알이 날아가는 거리
+const GUN_COOLDOWN := 0.9 # 다음 발사까지
+const GUN_HIT_R := 8.0 # 총알 궤적에서 이만큼 가까우면 맞는다
 const STUN_TIME := 2.5
 const RESULT_TIME := 7.0
 const SNAP_RATE := 15.0
@@ -72,6 +75,7 @@ var party_t := 0.0
 var snap_acc := 0.0
 var rng := RandomNumberGenerator.new()
 var last_result := {}
+var map_seed := 0
 
 
 func _ready() -> void:
@@ -159,6 +163,8 @@ func request_start(peer: int) -> void:
 func start_round() -> void:
 	ents.clear()
 	next_id = 1
+	map_seed = rng.randi_range(1, 2000000000)
+	MapData.set_seed(map_seed)
 	var order: Array[int] = []
 	for p: int in join_order:
 		if players.has(p):
@@ -186,7 +192,7 @@ func start_round() -> void:
 		return p
 
 	# 술래
-	var seeker := _new_ent(Kind.SEEKER, MapData.CENTER + Vector2(0, 40))
+	var seeker := _new_ent(Kind.SEEKER, MapData.resolve(MapData.center + Vector2(0, 40)))
 	seeker.outfit = SEEKER_OUTFIT
 	if seeker_peer > 0:
 		seeker.peer = seeker_peer
@@ -256,7 +262,7 @@ func round_info_for(peer: int) -> Dictionary:
 			seeker_name = e.name
 	return {
 		"ents": list, "my_id": my_id, "role": role, "seeker_id": seeker_id, "seeker_name": seeker_name,
-		"time": ROUND_TIME, "hide_time": HIDE_TIME, "solo": solo, "hiders": _hiders_left(),
+		"time": ROUND_TIME, "hide_time": HIDE_TIME, "solo": solo, "hiders": _hiders_left(), "map_seed": map_seed,
 	}
 
 
@@ -289,14 +295,17 @@ func on_input(peer: int, dir: Vector2, aim: Vector2 = Vector2.ZERO) -> void:
 	e.aim_input = aim
 
 
-func on_action(peer: int, target_id: int) -> void:
+## 도망자: 흥 터뜨리기. 술래: 총 쏘기 (target_id가 있으면 그 사람 쪽, dir이 있으면 그 방향, 없으면 손전등 방향)
+func on_action(peer: int, target_id: int, dir: Vector2 = Vector2.ZERO) -> void:
 	var e := _ent_of(peer)
 	if e == null or not e.alive:
 		return
 	if e.kind == Kind.HIDER:
 		_hider_burst(e, false)
 	elif e.kind == Kind.SEEKER:
-		_seeker_catch(e, target_id)
+		if target_id > 0 and ents.has(target_id):
+			dir = (ents[target_id] as Ent).pos - e.pos
+		_seeker_shoot(e, dir)
 
 
 func _hider_burst(e: Ent, forced: bool) -> void:
@@ -329,12 +338,19 @@ func _start_emote(e: Ent, id: int, spread: bool = true) -> void:
 			if s.kind == Kind.SEEKER and s.bot and s.pos.distance_to(e.pos) < 230 \
 					and MapData.seeker_sees(s.pos, s.aim, e.pos):
 				s.suspicion[e.id] = float(s.suspicion.get(e.id, 0.0)) + 1.0
+	# 흥이 터지면 음악 소리가 난다: 봇 술래는 대충 그쪽으로 간다 (정확한 위치는 모름)
+	if spread and e.kind == Kind.HIDER:
+		for s: Ent in ents.values():
+			if s.kind == Kind.SEEKER and s.bot and s.pos.distance_to(e.pos) < 420.0:
+				s.target = MapData.resolve(e.pos + Vector2(rng.randf_range(-80, 80), rng.randf_range(-60, 60)))
+				s.wait = 0.0
+				s.move_run = 0.0
 	if not spread or not Emotes.FUNNY.has(id):
 		return
 	# 흥은 전염된다: 근처 사람들이 조금 늦게 같은 춤을 따라 춘다
 	var near: Array[Ent] = []
 	for o: Ent in ents.values():
-		if o == e or not o.alive or o.kind == Kind.SEEKER or o.emote != 0 or o.pending_emote != 0:
+		if o == e or not o.alive or o.kind != Kind.HIDER or o.emote != 0 or o.pending_emote != 0:
 			continue
 		if o.pos.distance_to(e.pos) < SPREAD_R:
 			near.append(o)
@@ -349,32 +365,48 @@ func _start_emote(e: Ent, id: int, spread: bool = true) -> void:
 			n += 1
 
 
-func _seeker_catch(s: Ent, target_id: int) -> void:
+## 술래 총: 손전등 방향(또는 dir)으로 총알이 날아가 처음 닿는 사람을 맞힌다. 나무 기둥·노점 등은 총알을 막는다.
+func _seeker_shoot(s: Ent, dir: Vector2) -> void:
 	if phase != Phase.PLAYING or s.stun > 0.0 or s.cooldown > 0.0:
 		return
-	s.cooldown = CATCH_COOLDOWN
+	if dir.length() < 0.1:
+		dir = Vector2.from_angle(s.aim)
+	dir = dir.normalized()
+	s.cooldown = GUN_COOLDOWN
+	s.aim = dir.angle()
+	s.facing = 1 if dir.x >= 0.0 else -1
+	# 벽(장애물)까지 거리
+	var reach := GUN_RANGE
+	var t := 10.0
+	while t < GUN_RANGE:
+		if MapData.blocks_bullet(s.pos + dir * t + Vector2(0, -4)):
+			reach = t
+			break
+		t += 3.0
+	# 궤적에 가장 먼저 닿는 사람
 	var best: Ent = null
-	if target_id > 0 and ents.has(target_id):
-		var t: Ent = ents[target_id]
-		if t != s and t.alive and t.pos.distance_to(s.pos) <= CLICK_RANGE:
-			best = t
+	var best_t := reach
+	for e: Ent in ents.values():
+		if e == s or not e.alive:
+			continue
+		var v := e.pos - s.pos
+		var along := v.dot(dir)
+		if along < 4.0 or along > best_t:
+			continue
+		if absf(v.cross(dir)) < GUN_HIT_R:
+			best = e
+			best_t = along
+	var end := s.pos + dir * best_t
+	var hit := "none"
+	if best != null:
+		hit = "hider" if best.kind == Kind.HIDER else "npc"
+	_broadcast_event({"type": "shot", "x0": s.pos.x, "y0": s.pos.y, "x1": end.x, "y1": end.y, "hit": hit})
 	if best == null:
-		var bd := CATCH_RANGE
-		for t: Ent in ents.values():
-			if t == s or not t.alive:
-				continue
-			var d := t.pos.distance_to(s.pos)
-			if d < bd:
-				bd = d
-				best = t
-	if best == null:
-		if s.peer > 0:
-			Net.send_to(s.peer, "cl_event", [{"type": "msg", "text": "너무 멀어요! 가까이 가서 잡으세요"}])
 		return
-	s.facing = 1 if best.pos.x >= s.pos.x else -1
 	if best.kind == Kind.HIDER:
 		best.alive = false
 		best.emote = 0
+		best.pending_emote = 0
 		best.input = Vector2.ZERO
 		if s.peer > 0 and players.has(s.peer):
 			players[s.peer]["score"] += 30
@@ -383,11 +415,13 @@ func _seeker_catch(s: Ent, target_id: int) -> void:
 			Net.send_to(best.peer, "cl_event", [{"type": "caught"}])
 		s.suspicion.erase(best.id)
 	else:
+		# NPC를 쐈다: 술래 기절. NPC는 멀쩡하다(놀라서 잠깐 멈출 뿐)
 		s.stun = STUN_TIME
 		s.emote = Emotes.STUNNED
 		s.emote_t = STUN_TIME
 		s.input = Vector2.ZERO
-		_start_emote(best, Emotes.CONFUSED)
+		best.wait = maxf(best.wait, 1.2)
+		best.target = best.pos
 		s.suspicion.erase(best.id)
 		_broadcast_event({"type": "miss", "x": best.pos.x, "y": best.pos.y})
 
@@ -409,10 +443,6 @@ func _physics_process(delta: float) -> void:
 			_broadcast_event({"type": "go"})
 	elif phase == Phase.PLAYING:
 		time_left -= delta
-		party_t -= delta
-		if party_t <= 0.0:
-			_party_time()
-			party_t = rng.randf_range(30.0, 42.0)
 	elif phase == Phase.RESULT:
 		phase_t -= delta
 		if phase_t <= 0.0:
@@ -479,7 +509,7 @@ func _step(e: Ent, delta: float) -> void:
 		vel = _bot_seeker(e, delta)
 	else:
 		vel = _wander(e, delta)
-		if e.kind == Kind.HIDER and e.bot and phase == Phase.PLAYING and e.gauge > 60.0 and _party_nearby(e):
+		if e.kind == Kind.HIDER and e.bot and phase == Phase.PLAYING and e.gauge > 50.0 and not _seen_by_seeker(e):
 			_hider_burst(e, true)
 
 	if e.kind == Kind.SEEKER:
@@ -511,8 +541,6 @@ func _wander(e: Ent, delta: float) -> Vector2:
 	var to := e.target - e.pos
 	if to.length() < 3.0 or e.move_run > 9.0:
 		e.wait = rng.randf_range(0.6, 4.0)
-		if e.kind == Kind.NPC and phase == Phase.PLAYING and rng.randf() < 0.06:
-			_start_emote(e, Emotes.FUNNY[rng.randi_range(0, Emotes.FUNNY.size() - 1)])
 		return Vector2.ZERO
 	# 막혀서 못 가면 포기
 	if e.move_run > 1.0 and e.moving == false:
@@ -532,20 +560,11 @@ func _catch_vibe(e: Ent, id: int) -> void:
 			Net.send_to(e.peer, "cl_event", [{"type": "msg", "text": "흥 전염! 같이 춤추며 흥 %d%% 해소" % int(relief)}])
 
 
-func _party_nearby(e: Ent) -> bool:
-	for o: Ent in ents.values():
-		if o != e and o.emote != 0 and o.pos.distance_to(e.pos) < 90:
+func _seen_by_seeker(e: Ent) -> bool:
+	for s: Ent in ents.values():
+		if s.kind == Kind.SEEKER and MapData.seeker_sees(s.pos, s.aim, e.pos):
 			return true
 	return false
-
-
-## 파티 타임: NPC 상당수가 동시에 춤춘다. 도망자가 숨어서 흥을 터뜨릴 기회.
-func _party_time() -> void:
-	_broadcast_event({"type": "party"})
-	for e: Ent in ents.values():
-		if e.kind == Kind.NPC and e.alive and e.emote == 0 and rng.randf() < 0.45:
-			_start_emote(e, Emotes.FUNNY[rng.randi_range(0, Emotes.FUNNY.size() - 1)], false)
-			e.emote_t += rng.randf_range(0.0, 1.2)
 
 
 ## 봇 술래: 수상한 행동(춤, 쉬지 않고 걷기)을 기억했다가 다가가서 잡는다.
@@ -583,10 +602,14 @@ func _bot_seeker(s: Ent, delta: float) -> Vector2:
 	if best_id != 0:
 		var t: Ent = ents[best_id]
 		var to := t.pos - s.pos
-		if to.length() < CATCH_RANGE - 4.0:
-			_seeker_catch(s, best_id)
+		if to.length() < GUN_RANGE * 0.7 and MapData.seeker_sees(s.pos, s.aim, t.pos):
+			# 조준을 맞춘 뒤 쏜다 (사람처럼 약간 늦게)
+			s.aim_input = to
+			if absf(angle_difference(s.aim, to.angle())) < 0.12 and s.cooldown <= 0.0:
+				_seeker_shoot(s, to + Vector2(rng.randf_range(-6, 6), rng.randf_range(-6, 6)))
 			return Vector2.ZERO
-		return to.normalized() * SEEK * 0.9
+		s.aim_input = Vector2.ZERO
+		return to.normalized() * SEEK * 0.85
 	# 아니면 순찰
 	if s.wait > 0.0:
 		s.wait -= delta
@@ -596,11 +619,13 @@ func _bot_seeker(s: Ent, delta: float) -> Vector2:
 			s.aim_input = Vector2.ZERO
 		return Vector2.ZERO
 	var to2 := s.target - s.pos
+	var sweep := sin(Time.get_ticks_msec() / 1000.0 * 1.8 + float(s.id)) * 0.75
+	s.aim_input = Vector2.from_angle(to2.angle() + sweep)
 	if to2.length() < 4.0 or s.move_run > 8.0:
 		s.wait = rng.randf_range(0.4, 1.5)
-		# 가끔은 근처 아무나 찔러본다
-		if rng.randf() < 0.18:
-			_seeker_catch(s, 0)
+		# 가끔은 손전등 앞 아무나 쏴 본다
+		if rng.randf() < 0.1:
+			_seeker_shoot(s, Vector2.ZERO)
 		return Vector2.ZERO
 	return to2.normalized() * SEEK * 0.8
 
@@ -655,6 +680,7 @@ func _send_snapshots() -> void:
 			me["alive"] = e.alive
 			me["gauge"] = e.gauge
 			me["stun"] = maxf(0.0, e.stun)
+			me["cool"] = maxf(0.0, e.cooldown)
 			if e == seeker:
 				view = dark
 		Net.send_to(p, "cl_snap", [view, me])

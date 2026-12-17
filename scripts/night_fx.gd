@@ -60,18 +60,28 @@ static func dark_material() -> ShaderMaterial:
 		sh.code = DARK_SHADER
 		_dark_mat = ShaderMaterial.new()
 		_dark_mat.shader = sh
-		var arr := PackedVector3Array()
-		for l: Array in MapData.lights():
-			var p: Vector2 = l[0]
-			arr.append(Vector3(p.x, p.y, float(l[1])))
-		while arr.size() < 24:
-			arr.append(Vector3(-9999, -9999, 0))
-		_dark_mat.set_shader_parameter("lights", arr)
-		_dark_mat.set_shader_parameter("light_count", mini(24, MapData.lights().size()))
 		_dark_mat.set_shader_parameter("near_r", MapData.NEAR_R)
 		_dark_mat.set_shader_parameter("cone_range", MapData.CONE_RANGE)
 		_dark_mat.set_shader_parameter("cone_half", MapData.CONE_HALF)
+		refresh_lights()
 	return _dark_mat
+
+
+## 맵이 바뀌면 가로등 위치를 셰이더에 다시 넣는다
+static func refresh_lights() -> void:
+	if _dark_mat == null:
+		return
+	var arr := PackedVector3Array()
+	for l: Array in MapData.lights():
+		if arr.size() >= 24:
+			break
+		var p: Vector2 = l[0]
+		arr.append(Vector3(p.x, p.y, float(l[1])))
+	var count := arr.size()
+	while arr.size() < 24:
+		arr.append(Vector3(-9999, -9999, 0))
+	_dark_mat.set_shader_parameter("lights", arr)
+	_dark_mat.set_shader_parameter("light_count", count)
 
 
 static func silhouette_material() -> ShaderMaterial:

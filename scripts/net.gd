@@ -155,11 +155,11 @@ func send_input(dir: Vector2, aim: Vector2 = Vector2.ZERO) -> void:
 		srv_input.rpc_id(1, dir, aim)
 
 
-func send_action(target_id: int) -> void:
+func send_action(target_id: int, dir: Vector2 = Vector2.ZERO) -> void:
 	if is_local_server():
-		server.on_action(multiplayer.get_unique_id(), target_id)
+		server.on_action(multiplayer.get_unique_id(), target_id, dir)
 	elif _online():
-		srv_action.rpc_id(1, target_id)
+		srv_action.rpc_id(1, target_id, dir)
 
 
 func send_start() -> void:
@@ -187,9 +187,9 @@ func srv_input(dir: Vector2, aim: Vector2) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func srv_action(target_id: int) -> void:
+func srv_action(target_id: int, dir: Vector2) -> void:
 	if server != null and multiplayer.is_server():
-		server.on_action(multiplayer.get_remote_sender_id(), target_id)
+		server.on_action(multiplayer.get_remote_sender_id(), target_id, dir)
 
 
 @rpc("any_peer", "call_remote", "reliable")

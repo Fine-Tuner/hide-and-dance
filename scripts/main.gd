@@ -14,6 +14,8 @@ var rooms_box: VBoxContainer
 var room_code_lbl: Label
 var copy_btn: Button
 var rooms_timer := 0.0
+var boxes: Array[Control] = []
+var portrait := false
 var status_lbl: Label
 var lobby_list: Label
 var lobby_status: Label
@@ -104,6 +106,7 @@ func _panel(title_text: String) -> Dictionary:
 	root.add_child(center)
 	var box := VBoxContainer.new()
 	box.custom_minimum_size = Vector2(400, 0)
+	boxes.append(box)
 	box.add_theme_constant_override("separation", 6)
 	center.add_child(box)
 	var t := Label.new()
@@ -120,7 +123,8 @@ func _panel(title_text: String) -> Dictionary:
 func _button(text: String, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.custom_minimum_size = Vector2(0, 22)
+	var touch := DisplayServer.is_touchscreen_available() or OS.has_feature("web_android") or OS.has_feature("web_ios")
+	b.custom_minimum_size = Vector2(0, 32 if touch else 22)
 	b.pressed.connect(cb)
 	return b
 
@@ -132,6 +136,7 @@ func _build_menu() -> void:
 	var sub := Label.new()
 	sub.text = "NPC인 척 숨어라. 흥이 차오르면... 참을 수 없다!"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub.add_theme_color_override("font_color", Color8(200, 200, 230))
 	box.add_child(sub)
 	name_edit = LineEdit.new()
@@ -155,12 +160,14 @@ func _build_menu() -> void:
 	code_edit.placeholder_text = "방 코드 (예: ABCD)"
 	code_edit.max_length = 4
 	code_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_edit.custom_minimum_size.x = 90
 	code_edit.text = _query("room").to_upper()
 	crow.add_child(code_edit)
 	crow.add_child(_button("코드로 참가", func() -> void: _online("join")))
 	box.add_child(crow)
 	rooms_box = VBoxContainer.new()
 	rooms_box.add_theme_constant_override("separation", 2)
+	rooms_box.custom_minimum_size.y = 40 # 방 목록이 늦게 와도 아래 버튼이 밀리지 않게
 	box.add_child(rooms_box)
 	# 직접 서버(전용 서버 테스트용): 주소에 ?server= 가 있을 때만 보인다
 	var urow := HBoxContainer.new()
@@ -187,8 +194,11 @@ func _build_menu() -> void:
 	status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(status_lbl)
 	var help := Label.new()
-	help.text = "도망자: NPC인 척 걷고 멈추기. 흥 100%면 강제로 춤 폭발!\n술래: 손전등으로 찾아 클릭/Space. NPC를 잡으면 기절."
+	var touch := DisplayServer.is_touchscreen_available() or OS.has_feature("web_android") or OS.has_feature("web_ios")
+	help.text = ("도망자: NPC인 척 걷고 멈추기. 흥 100%면 강제로 춤 폭발!\n술래: 수상한 사람을 탭해서 쏘기. NPC를 쏘면 기절." if touch
+		else "도망자: NPC인 척 걷고 멈추기. 흥 100%면 강제로 춤 폭발!\n술래: 손전등으로 찾아 클릭/Space로 쏘기. NPC를 쏘면 기절.")
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	help.add_theme_color_override("font_color", Color8(170, 170, 200))
 	box.add_child(help)
 
@@ -308,12 +318,14 @@ func _on_rooms(list: Array) -> void:
 			code_edit.text = code
 			_online("join"))
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.clip_text = true
 		rooms_box.add_child(b)
 		shown += 1
 	if shown == 0:
 		var l := Label.new()
 		l.text = "열린 방이 없어요. 방을 만들고 코드를 동료에게 알려주세요"
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		l.add_theme_color_override("font_color", Color8(150, 150, 180))
 		rooms_box.add_child(l)
 
@@ -321,6 +333,14 @@ func _on_rooms(list: Array) -> void:
 func _process(delta: float) -> void:
 	if menu == null:
 		return
+	# 폰을 세로로 들면 화면 기준을 360x640으로 바꿔 캐릭터 크기를 그대로 유지한다
+	var ws := DisplayServer.window_get_size()
+	var p := ws.y > ws.x
+	if p != portrait:
+		portrait = p
+		get_tree().root.content_scale_size = Vector2i(360, 640) if p else Vector2i(640, 360)
+		for b: Control in boxes:
+			b.custom_minimum_size.x = 330.0 if p else 400.0
 	if menu.visible:
 		rooms_timer -= delta
 		if rooms_timer <= 0.0:

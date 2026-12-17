@@ -1,83 +1,142 @@
 extends RefCounted
 class_name MapData
-## 밤 축제 광장 맵. 서버와 클라이언트가 같은 시드로 똑같이 만든다.
+## 밤 축제 광장 맵. 라운드마다 시드로 새로 만든다. 서버와 클라이언트가 같은 시드로 똑같이 만든다.
 
 const WORLD := Vector2(1280, 800)
-const CENTER := Vector2(640, 400)
-const PLAZA_R := 150.0
-const PATH_H := Rect2(0, 380, 1280, 40)
-const PATH_V := Rect2(620, 0, 40, 800)
 const CHAR_R := 5.0
 
 enum Kind { TREE, FOUNTAIN, STALL, BENCH, LAMP, FLOWERS }
 
-## 각 장애물: {"kind": Kind, "pos": Vector2(발 위치), "solid": Rect2(충돌 영역), "seed": int}
+static var map_seed := 1
 static var _cache: Array = []
+static var _paths: Array[Rect2] = []
+static var center := Vector2(640, 400) ## 광장(분수대) 중심
+static var plaza_r := 140.0
 
 
+## 새 맵. 시드가 같으면 어디서 만들어도 같은 맵이다.
+static func set_seed(s: int) -> void:
+	map_seed = s
+	_cache.clear()
+	_lights.clear()
+	_paths.clear()
+
+
+static func paths() -> Array[Rect2]:
+	obstacles()
+	return _paths
+
+
+## 각 장애물: {"kind": Kind, "pos": Vector2(발 위치), "solid": Rect2(충돌 영역), "seed": int}
 static func obstacles() -> Array:
 	if not _cache.is_empty():
 		return _cache
-	var list: Array = []
-	# 분수대(광장 중앙)
-	list.append({"kind": Kind.FOUNTAIN, "pos": CENTER + Vector2(0, 14), "solid": Rect2(CENTER.x - 26, CENTER.y - 6, 52, 22), "seed": 0})
-	# 노점 텐트: 길을 따라
-	var stalls: Array[Vector2] = [
-		Vector2(250, 372), Vector2(420, 372), Vector2(880, 372), Vector2(1050, 372),
-		Vector2(250, 466), Vector2(1050, 466), Vector2(600, 150), Vector2(700, 690),
-	]
-	var i := 0
-	for p: Vector2 in stalls:
-		list.append({"kind": Kind.STALL, "pos": p, "solid": Rect2(p.x - 20, p.y - 10, 40, 12), "seed": i})
-		i += 1
-	# 벤치: 광장 둘레
-	for k in 8:
-		var a := TAU * (float(k) + 0.5) / 8.0
-		var p := CENTER + Vector2(cos(a), sin(a)) * (PLAZA_R - 18)
-		list.append({"kind": Kind.BENCH, "pos": p, "solid": Rect2(p.x - 10, p.y - 4, 20, 6), "seed": k})
-	# 가로등
-	var lamps: Array[Vector2] = [
-		Vector2(150, 372), Vector2(530, 372), Vector2(760, 372), Vector2(1170, 372),
-		Vector2(612, 120), Vector2(668, 270), Vector2(612, 560), Vector2(668, 720),
-		Vector2(330, 470), Vector2(950, 470),
-	]
-	for p: Vector2 in lamps:
-		list.append({"kind": Kind.LAMP, "pos": p, "solid": Rect2(p.x - 2, p.y - 3, 4, 4), "seed": 0})
-	# 꽃밭
-	var beds: Array[Rect2] = [Rect2(470, 230, 60, 18), Rect2(750, 230, 60, 18), Rect2(470, 552, 60, 18), Rect2(750, 552, 60, 18)]
-	for r: Rect2 in beds:
-		list.append({"kind": Kind.FLOWERS, "pos": r.position + Vector2(r.size.x * 0.5, r.size.y), "solid": r, "seed": int(r.position.x)})
-	# 나무: 고정 시드로 흩뿌린다
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 20261216
-	var trees: Array[Vector2] = []
+	rng.seed = map_seed
+	var list: Array = []
+	# 길: 가로 1~2줄, 세로 1~2줄. 첫 교차로가 광장
+	_paths.clear()
+	var hs: Array[float] = [rng.randf_range(200.0, 600.0)]
+	if rng.randf() < 0.5:
+		var y2 := rng.randf_range(120.0, 680.0)
+		if absf(y2 - hs[0]) > 220.0:
+			hs.append(y2)
+	var vs: Array[float] = [rng.randf_range(300.0, 980.0)]
+	if rng.randf() < 0.6:
+		var x2 := rng.randf_range(140.0, 1140.0)
+		if absf(x2 - vs[0]) > 320.0:
+			vs.append(x2)
+	for y in hs:
+		_paths.append(Rect2(0, roundf(y) - 20, WORLD.x, 40))
+	for x in vs:
+		_paths.append(Rect2(roundf(x) - 20, 0, 40, WORLD.y))
+	center = Vector2(roundf(vs[0]), roundf(hs[0]))
+	plaza_r = rng.randf_range(115.0, 150.0)
+	# 분수대
+	list.append({"kind": Kind.FOUNTAIN, "pos": center + Vector2(0, 14), "solid": Rect2(center.x - 26, center.y - 6, 52, 22), "seed": 0})
+	# 벤치: 광장 둘레
+	var nb := rng.randi_range(5, 8)
+	var off := rng.randf() * TAU
+	for k in nb:
+		var a := off + TAU * float(k) / float(nb)
+		var p := (center + Vector2(cos(a), sin(a)) * (plaza_r - 18)).round()
+		list.append({"kind": Kind.BENCH, "pos": p, "solid": Rect2(p.x - 10, p.y - 4, 20, 6), "seed": k})
+	var place := func(kind: int, p: Vector2, solid: Rect2, sd: int, gap: float) -> bool:
+		if p.x < 30 or p.y < 40 or p.x > WORLD.x - 30 or p.y > WORLD.y - 20:
+			return false
+		if p.distance_to(center) < plaza_r + 10:
+			return false
+		for o: Dictionary in list:
+			var r: Rect2 = o["solid"]
+			if r.grow(gap).intersects(solid):
+				return false
+		list.append({"kind": kind, "pos": p, "solid": solid, "seed": sd})
+		return true
+	# 노점: 길 가장자리
+	var want := rng.randi_range(6, 9)
 	var tries := 0
-	while trees.size() < 46 and tries < 4000:
+	var made := 0
+	while made < want and tries < 300:
 		tries += 1
-		var p := Vector2(rng.randf_range(30, WORLD.x - 30), rng.randf_range(40, WORLD.y - 20))
-		if PATH_H.grow(26).has_point(p) or PATH_V.grow(26).has_point(p):
+		var path: Rect2 = _paths[rng.randi_range(0, _paths.size() - 1)]
+		var p := Vector2.ZERO
+		if path.size.x > path.size.y:
+			p = Vector2(rng.randf_range(60, WORLD.x - 60), path.position.y - 8 if rng.randf() < 0.5 else path.end.y + 46)
+		else:
+			p = Vector2(path.position.x - 26 if rng.randf() < 0.5 else path.end.x + 26, rng.randf_range(80, WORLD.y - 40))
+		p = p.round()
+		if place.call(Kind.STALL, p, Rect2(p.x - 20, p.y - 10, 40, 12), made, 24.0):
+			made += 1
+	# 가로등: 길 가장자리 위주 + 공원 속 몇 개
+	want = rng.randi_range(9, 13)
+	tries = 0
+	made = 0
+	while made < want and tries < 400:
+		tries += 1
+		var p := Vector2.ZERO
+		if made < want - 3:
+			var path: Rect2 = _paths[rng.randi_range(0, _paths.size() - 1)]
+			if path.size.x > path.size.y:
+				p = Vector2(rng.randf_range(40, WORLD.x - 40), path.position.y - 6 if rng.randf() < 0.5 else path.end.y + 30)
+			else:
+				p = Vector2(path.position.x - 8 if rng.randf() < 0.5 else path.end.x + 8, rng.randf_range(60, WORLD.y - 30))
+		else:
+			p = Vector2(rng.randf_range(60, WORLD.x - 60), rng.randf_range(70, WORLD.y - 30))
+		p = p.round()
+		if place.call(Kind.LAMP, p, Rect2(p.x - 2, p.y - 3, 4, 4), 0, 90.0):
+			made += 1
+	# 꽃밭
+	want = rng.randi_range(3, 6)
+	tries = 0
+	made = 0
+	while made < want and tries < 200:
+		tries += 1
+		var r := Rect2(roundf(rng.randf_range(40, WORLD.x - 100)), roundf(rng.randf_range(60, WORLD.y - 40)), 60, 18)
+		if _on_path(r.grow(6)):
 			continue
-		if p.distance_to(CENTER) < PLAZA_R + 30:
+		if place.call(Kind.FLOWERS, r.position + Vector2(r.size.x * 0.5, r.size.y), r, int(r.position.x), 30.0):
+			made += 1
+	# 나무
+	want = rng.randi_range(36, 52)
+	tries = 0
+	made = 0
+	while made < want and tries < 4000:
+		tries += 1
+		var p := Vector2(rng.randf_range(30, WORLD.x - 30), rng.randf_range(40, WORLD.y - 20)).round()
+		var trunk := Rect2(p.x - 4, p.y - 4, 8, 6)
+		if _on_path(trunk.grow(24)):
 			continue
-		var ok := true
-		for t: Vector2 in trees:
-			if t.distance_to(p) < 58:
-				ok = false
-				break
-		if ok:
-			for o: Dictionary in list:
-				var s: Rect2 = o["solid"]
-				if s.grow(30).has_point(p):
-					ok = false
-					break
-		if ok:
-			trees.append(p)
-	i = 0
-	for p: Vector2 in trees:
-		list.append({"kind": Kind.TREE, "pos": p, "solid": Rect2(p.x - 4, p.y - 4, 8, 6), "seed": i})
-		i += 1
+		if place.call(Kind.TREE, p, trunk, made, 44.0):
+			made += 1
 	_cache = list
 	return list
+
+
+static func _on_path(r: Rect2) -> bool:
+	for p: Rect2 in _paths:
+		if p.intersects(r):
+			return true
+	return false
 
 
 ## 캐릭터 원(반지름 CHAR_R)을 장애물 밖, 월드 안으로 밀어낸다.
@@ -115,12 +174,23 @@ static func is_free(p: Vector2) -> bool:
 	return true
 
 
+## 총알을 막는 것(나무 기둥, 노점, 분수대, 가로등, 벤치)이 이 점에 있나
+static func blocks_bullet(p: Vector2) -> bool:
+	for o: Dictionary in obstacles():
+		if int(o["kind"]) == Kind.FLOWERS:
+			continue
+		var r: Rect2 = o["solid"]
+		if r.has_point(p):
+			return true
+	return false
+
+
 static func random_free_point(rng: RandomNumberGenerator) -> Vector2:
 	for _i in 200:
 		var p := Vector2(rng.randf_range(20, WORLD.x - 20), rng.randf_range(34, WORLD.y - 14))
 		if is_free(p):
 			return p
-	return CENTER + Vector2(0, 60)
+	return center + Vector2(0, 60)
 
 
 static func random_point_near(rng: RandomNumberGenerator, from: Vector2, rmin: float, rmax: float) -> Vector2:

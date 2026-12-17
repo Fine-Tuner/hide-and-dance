@@ -20,12 +20,17 @@ window/size/viewport_height=360
 window/size/window_width_override=1280
 window/size/window_height_override=720
 window/stretch/mode="viewport"
-window/stretch/aspect="keep"
+window/stretch/aspect="expand"
+window/handheld/orientation=0
 
 [gui]
 
 theme/custom_font="res://assets/fonts/Galmuri11.ttf"
 theme/default_font_size=11
+
+[input_devices]
+
+pointing/emulate_mouse_from_touch=true
 
 [rendering]
 
