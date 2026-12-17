@@ -148,11 +148,11 @@ func cl_event(ev: Dictionary) -> void:
 
 # ------------------------------------------------------------ 클라이언트 → 서버
 
-func send_input(dir: Vector2, aim: Vector2 = Vector2.ZERO) -> void:
+func send_input(dir: Vector2, aim: Vector2 = Vector2.ZERO, run: bool = false) -> void:
 	if is_local_server():
-		server.on_input(multiplayer.get_unique_id(), dir, aim)
+		server.on_input(multiplayer.get_unique_id(), dir, aim, run)
 	elif _online():
-		srv_input.rpc_id(1, dir, aim)
+		srv_input.rpc_id(1, dir, aim, run)
 
 
 func send_action(target_id: int, dir: Vector2 = Vector2.ZERO) -> void:
@@ -160,6 +160,19 @@ func send_action(target_id: int, dir: Vector2 = Vector2.ZERO) -> void:
 		server.on_action(multiplayer.get_unique_id(), target_id, dir)
 	elif _online():
 		srv_action.rpc_id(1, target_id, dir)
+
+
+func send_spectate(target_id: int) -> void:
+	if is_local_server():
+		server.on_spectate(multiplayer.get_unique_id(), target_id)
+	elif _online():
+		srv_spectate.rpc_id(1, target_id)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func srv_spectate(target_id: int) -> void:
+	if server != null and multiplayer.is_server():
+		server.on_spectate(multiplayer.get_remote_sender_id(), target_id)
 
 
 func send_start() -> void:
@@ -181,9 +194,9 @@ func srv_join(player_name: String) -> void:
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func srv_input(dir: Vector2, aim: Vector2) -> void:
+func srv_input(dir: Vector2, aim: Vector2, run: bool) -> void:
 	if server != null and multiplayer.is_server():
-		server.on_input(multiplayer.get_remote_sender_id(), dir, aim)
+		server.on_input(multiplayer.get_remote_sender_id(), dir, aim, run)
 
 
 @rpc("any_peer", "call_remote", "reliable")

@@ -12,6 +12,7 @@ config/features=PackedStringArray("4.7")
 
 Online="*res://scripts/online.gd"
 Net="*res://scripts/net.gd"
+Sfx="*res://scripts/sfx.gd"
 
 [display]
 

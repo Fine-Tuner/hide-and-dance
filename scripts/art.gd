@@ -301,3 +301,15 @@ static func light_blob() -> Texture2D:
 					a = floor(a * 4.0) / 4.0 # 픽셀 계단
 					img.set_pixel(x, y, Color(1.0, 0.85, 0.55, a * 0.55))
 		return img)
+
+
+## 땀방울 3x4
+static func sweat() -> Texture2D:
+	return _cached("sweat", func() -> Image:
+		var img := Image.create(3, 4, false, Image.FORMAT_RGBA8)
+		img.set_pixel(1, 0, Color8(160, 220, 255))
+		for x in 3:
+			img.set_pixel(x, 1, Color8(160, 220, 255))
+			img.set_pixel(x, 2, Color8(110, 180, 240))
+		img.set_pixel(1, 3, Color8(80, 140, 210))
+		return img)

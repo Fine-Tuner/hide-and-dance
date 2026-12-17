@@ -1,248 +1,360 @@
 extends RefCounted
 class_name MapData
-## 밤 축제 광장 맵. 라운드마다 시드로 새로 만든다. 서버와 클라이언트가 같은 시드로 똑같이 만든다.
+## 격자(타일) 맵. maps/*.txt에서 한국 명소 테마 맵을 읽는다. 타일 16px.
+## 서버와 클라이언트가 같은 시드로 같은 맵(+같은 좌우 반전)을 고른다.
+##
+## 타일: # 벽(이동·시야·총알 막음)  w 물(이동만 막음)  . 바닥  = 포장길  : 광장
+##       % 수풀(들어가면 가까이 와야 보임)  T 나무  S 노점  B 벤치  L 가로등  f 화단  P 술래 시작점
 
-const WORLD := Vector2(1280, 800)
+const TILE := 16
 const CHAR_R := 5.0
+const VISION_R := 112.0 ## 어몽어스식 원형 시야 반경
+const BUSH_R := 40.0 ## 수풀 속 가만히 있는 사람은 이 거리 안에서만 보인다
+const MAP_FILES: Array[String] = ["gyeongbokgung", "hongdae", "gangnam_station", "haeundae", "namsan"]
+const WALK := ".=:%P"
 
 enum Kind { TREE, FOUNTAIN, STALL, BENCH, LAMP, FLOWERS }
 
 static var map_seed := 1
+static var world := Vector2(640, 384)
+static var cols := 40
+static var rows := 24
+static var grid: PackedStringArray = []
+static var map_name := "연습장"
+static var map_desc := ""
+static var floor_kind := "grass"
+static var wall_kind := "building"
+static var center := Vector2(320, 192) ## 술래 시작점
+static var forced_map := "" ## 테스트용: 이 이름의 맵만 쓴다
 static var _cache: Array = []
-static var _paths: Array[Rect2] = []
-static var center := Vector2(640, 400) ## 광장(분수대) 중심
-static var plaza_r := 140.0
+static var _walk_tiles: Array[Vector2i] = []
+static var _bush_tiles: Array[Vector2i] = []
+static var _hot_tiles: Array[Vector2i] = [] ## 명소(광장·노점 근처): NPC가 모여든다
+static var _astar: AStarGrid2D
+
+## 맵 파일이 하나도 없을 때(테스트 등) 쓰는 작은 기본 맵
+const FALLBACK := """@name 연습장
+@desc 기본 연습 맵
+@floor grass
+@wall building
+########################################
+#......%%%.......#.........====........#
+#..T...%%%..L....#...S.....====..T.....#
+#................#.........====........#
+#.....####.......#....%%...====...%%...#
+#.....####............%%...====...%%...#
+#..........B..........................L#
+#======================================#
+#======================================#
+#.......%%........####........T........#
+#..T....%%........####.................#
+#.................####......%%%..S.....#
+#....L.......:::::::::::::..%%%........#
+#............:::::P:::::::.............#
+#..####......::::::::::::::......####..#
+#..####..........................####..#
+#.........S...##########...............#
+#.............#........#....%%.....T...#
+#..%%%..T.....#...ff...#....%%.........#
+#..%%%........#........#...........L...#
+#.............###....###...............#
+#......B...................B...........#
+#......................................#
+########################################"""
 
 
-## 새 맵. 시드가 같으면 어디서 만들어도 같은 맵이다.
+## 새 라운드 맵: 시드로 테마와 좌우 반전을 고른다
 static func set_seed(s: int) -> void:
 	map_seed = s
 	_cache.clear()
-	_lights.clear()
-	_paths.clear()
+	_walk_tiles.clear()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = s
+	var texts: Array[String] = []
+	for f in MAP_FILES:
+		if forced_map != "" and f != forced_map:
+			continue
+		var path := "res://maps/%s.txt" % f
+		if FileAccess.file_exists(path):
+			texts.append(FileAccess.get_file_as_string(path))
+	var text := FALLBACK if texts.is_empty() else texts[rng.randi_range(0, texts.size() - 1)]
+	_parse(text, rng.randf() < 0.5)
 
 
-static func paths() -> Array[Rect2]:
-	obstacles()
-	return _paths
+static func _parse(text: String, mirror: bool) -> void:
+	var lines: PackedStringArray = []
+	map_name = "맵"
+	map_desc = ""
+	floor_kind = "grass"
+	wall_kind = "building"
+	for raw in text.split("\n"):
+		var line := raw.strip_edges(false, true)
+		if line.begins_with("@"):
+			var sp := line.find(" ")
+			var key := line.substr(1, sp - 1) if sp > 0 else line.substr(1)
+			var val := line.substr(sp + 1).strip_edges() if sp > 0 else ""
+			match key:
+				"name": map_name = val
+				"desc": map_desc = val
+				"floor": floor_kind = val
+				"wall": wall_kind = val
+			continue
+		if line.is_empty():
+			continue
+		lines.append(line)
+	var w := 0
+	for l in lines:
+		w = maxi(w, l.length())
+	grid = PackedStringArray()
+	for l in lines:
+		var row := l.rpad(w, "#")
+		if mirror:
+			row = row.reverse()
+		grid.append(row)
+	cols = w
+	rows = grid.size()
+	world = Vector2(cols * TILE, rows * TILE)
+	center = world * 0.5
+	for y in rows:
+		var x := grid[y].find("P")
+		if x >= 0:
+			center = Vector2(x * TILE + TILE * 0.5, y * TILE + TILE * 0.5)
+	_walk_tiles.clear()
+	_bush_tiles.clear()
+	_hot_tiles.clear()
+	_astar = null
+	for y in rows:
+		for x in cols:
+			var c := grid[y][x]
+			if not WALK.contains(c):
+				continue
+			_walk_tiles.append(Vector2i(x, y))
+			if c == "%":
+				_bush_tiles.append(Vector2i(x, y))
+			var hot := c == ":"
+			for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var n := tile(x + d.x, y + d.y)
+				if n == "S" or n == "L" or n == "B":
+					hot = true
+			if hot:
+				_hot_tiles.append(Vector2i(x, y))
 
 
-## 각 장애물: {"kind": Kind, "pos": Vector2(발 위치), "solid": Rect2(충돌 영역), "seed": int}
+static func ensure() -> void:
+	if grid.is_empty():
+		set_seed(map_seed)
+
+
+static func tile(tx: int, ty: int) -> String:
+	if tx < 0 or ty < 0 or tx >= cols or ty >= rows:
+		return "#"
+	return grid[ty][tx]
+
+
+static func tile_at(p: Vector2) -> String:
+	return tile(floori(p.x / TILE), floori(p.y / TILE))
+
+
+static func blocks_move(c: String) -> bool:
+	return not WALK.contains(c)
+
+
+static func blocks_sight(c: String) -> bool:
+	return c == "#"
+
+
+static func blocks_bullet_tile(c: String) -> bool:
+	return c == "#" or c == "T" or c == "S" or c == "B" or c == "L"
+
+
+## 소품 목록 (그림용): {"kind", "pos"(발 위치), "seed"}
 static func obstacles() -> Array:
+	ensure()
 	if not _cache.is_empty():
 		return _cache
-	var rng := RandomNumberGenerator.new()
-	rng.seed = map_seed
 	var list: Array = []
-	# 길: 가로 1~2줄, 세로 1~2줄. 첫 교차로가 광장
-	_paths.clear()
-	var hs: Array[float] = [rng.randf_range(200.0, 600.0)]
-	if rng.randf() < 0.5:
-		var y2 := rng.randf_range(120.0, 680.0)
-		if absf(y2 - hs[0]) > 220.0:
-			hs.append(y2)
-	var vs: Array[float] = [rng.randf_range(300.0, 980.0)]
-	if rng.randf() < 0.6:
-		var x2 := rng.randf_range(140.0, 1140.0)
-		if absf(x2 - vs[0]) > 320.0:
-			vs.append(x2)
-	for y in hs:
-		_paths.append(Rect2(0, roundf(y) - 20, WORLD.x, 40))
-	for x in vs:
-		_paths.append(Rect2(roundf(x) - 20, 0, 40, WORLD.y))
-	center = Vector2(roundf(vs[0]), roundf(hs[0]))
-	plaza_r = rng.randf_range(115.0, 150.0)
-	# 분수대
-	list.append({"kind": Kind.FOUNTAIN, "pos": center + Vector2(0, 14), "solid": Rect2(center.x - 26, center.y - 6, 52, 22), "seed": 0})
-	# 벤치: 광장 둘레
-	var nb := rng.randi_range(5, 8)
-	var off := rng.randf() * TAU
-	for k in nb:
-		var a := off + TAU * float(k) / float(nb)
-		var p := (center + Vector2(cos(a), sin(a)) * (plaza_r - 18)).round()
-		list.append({"kind": Kind.BENCH, "pos": p, "solid": Rect2(p.x - 10, p.y - 4, 20, 6), "seed": k})
-	var place := func(kind: int, p: Vector2, solid: Rect2, sd: int, gap: float) -> bool:
-		if p.x < 30 or p.y < 40 or p.x > WORLD.x - 30 or p.y > WORLD.y - 20:
-			return false
-		if p.distance_to(center) < plaza_r + 10:
-			return false
-		for o: Dictionary in list:
-			var r: Rect2 = o["solid"]
-			if r.grow(gap).intersects(solid):
-				return false
-		list.append({"kind": kind, "pos": p, "solid": solid, "seed": sd})
-		return true
-	# 노점: 길 가장자리
-	var want := rng.randi_range(6, 9)
-	var tries := 0
-	var made := 0
-	while made < want and tries < 300:
-		tries += 1
-		var path: Rect2 = _paths[rng.randi_range(0, _paths.size() - 1)]
-		var p := Vector2.ZERO
-		if path.size.x > path.size.y:
-			p = Vector2(rng.randf_range(60, WORLD.x - 60), path.position.y - 8 if rng.randf() < 0.5 else path.end.y + 46)
-		else:
-			p = Vector2(path.position.x - 26 if rng.randf() < 0.5 else path.end.x + 26, rng.randf_range(80, WORLD.y - 40))
-		p = p.round()
-		if place.call(Kind.STALL, p, Rect2(p.x - 20, p.y - 10, 40, 12), made, 24.0):
-			made += 1
-	# 가로등: 길 가장자리 위주 + 공원 속 몇 개
-	want = rng.randi_range(9, 13)
-	tries = 0
-	made = 0
-	while made < want and tries < 400:
-		tries += 1
-		var p := Vector2.ZERO
-		if made < want - 3:
-			var path: Rect2 = _paths[rng.randi_range(0, _paths.size() - 1)]
-			if path.size.x > path.size.y:
-				p = Vector2(rng.randf_range(40, WORLD.x - 40), path.position.y - 6 if rng.randf() < 0.5 else path.end.y + 30)
-			else:
-				p = Vector2(path.position.x - 8 if rng.randf() < 0.5 else path.end.x + 8, rng.randf_range(60, WORLD.y - 30))
-		else:
-			p = Vector2(rng.randf_range(60, WORLD.x - 60), rng.randf_range(70, WORLD.y - 30))
-		p = p.round()
-		if place.call(Kind.LAMP, p, Rect2(p.x - 2, p.y - 3, 4, 4), 0, 90.0):
-			made += 1
-	# 꽃밭
-	want = rng.randi_range(3, 6)
-	tries = 0
-	made = 0
-	while made < want and tries < 200:
-		tries += 1
-		var r := Rect2(roundf(rng.randf_range(40, WORLD.x - 100)), roundf(rng.randf_range(60, WORLD.y - 40)), 60, 18)
-		if _on_path(r.grow(6)):
-			continue
-		if place.call(Kind.FLOWERS, r.position + Vector2(r.size.x * 0.5, r.size.y), r, int(r.position.x), 30.0):
-			made += 1
-	# 나무
-	want = rng.randi_range(36, 52)
-	tries = 0
-	made = 0
-	while made < want and tries < 4000:
-		tries += 1
-		var p := Vector2(rng.randf_range(30, WORLD.x - 30), rng.randf_range(40, WORLD.y - 20)).round()
-		var trunk := Rect2(p.x - 4, p.y - 4, 8, 6)
-		if _on_path(trunk.grow(24)):
-			continue
-		if place.call(Kind.TREE, p, trunk, made, 44.0):
-			made += 1
+	for y in rows:
+		for x in cols:
+			var c := grid[y][x]
+			var k := -1
+			match c:
+				"T": k = Kind.TREE
+				"S": k = Kind.STALL
+				"B": k = Kind.BENCH
+				"L": k = Kind.LAMP
+				"f": k = Kind.FLOWERS
+			if k >= 0:
+				list.append({"kind": k, "pos": Vector2(x * TILE + TILE * 0.5, y * TILE + TILE - 1), "seed": x * 7 + y * 13})
 	_cache = list
 	return list
 
 
-static func _on_path(r: Rect2) -> bool:
-	for p: Rect2 in _paths:
-		if p.intersects(r):
-			return true
-	return false
-
-
-## 캐릭터 원(반지름 CHAR_R)을 장애물 밖, 월드 안으로 밀어낸다.
-static func resolve(p: Vector2) -> Vector2:
-	var q := p
+static func lights() -> Array:
+	var out: Array = []
 	for o: Dictionary in obstacles():
-		var r: Rect2 = o["solid"]
-		var grown := r.grow(CHAR_R)
-		if grown.has_point(q):
-			var left := q.x - grown.position.x
-			var right := grown.end.x - q.x
-			var top := q.y - grown.position.y
-			var bottom := grown.end.y - q.y
-			var m := minf(minf(left, right), minf(top, bottom))
-			if m == left:
-				q.x = grown.position.x
-			elif m == right:
-				q.x = grown.end.x
-			elif m == top:
-				q.y = grown.position.y
-			else:
-				q.y = grown.end.y
-	q.x = clampf(q.x, 10.0, WORLD.x - 10.0)
-	q.y = clampf(q.y, 24.0, WORLD.y - 6.0)
+		if int(o["kind"]) == Kind.LAMP:
+			out.append([o["pos"], 48.0])
+	return out
+
+
+## 캐릭터 원을 막힌 타일 밖으로 밀어낸다 (모서리에서 미끄러진다)
+static func resolve(p: Vector2) -> Vector2:
+	ensure()
+	var q := p
+	for _pass in 2:
+		var tx := floori(q.x / TILE)
+		var ty := floori(q.y / TILE)
+		for dy in range(-1, 2):
+			for dx in range(-1, 2):
+				var cx := tx + dx
+				var cy := ty + dy
+				if not blocks_move(tile(cx, cy)):
+					continue
+				var r := Rect2(cx * TILE, cy * TILE, TILE, TILE)
+				var closest := Vector2(clampf(q.x, r.position.x, r.end.x), clampf(q.y, r.position.y, r.end.y))
+				var d := q - closest
+				var dist := d.length()
+				if dist >= CHAR_R:
+					continue
+				if dist < 0.001:
+					# 중심이 타일 안: 가장 가까운 변으로 꺼낸다
+					var left := q.x - r.position.x
+					var right := r.end.x - q.x
+					var top := q.y - r.position.y
+					var bottom := r.end.y - q.y
+					var m := minf(minf(left, right), minf(top, bottom))
+					if m == left:
+						q.x = r.position.x - CHAR_R
+					elif m == right:
+						q.x = r.end.x + CHAR_R
+					elif m == top:
+						q.y = r.position.y - CHAR_R
+					else:
+						q.y = r.end.y + CHAR_R
+				else:
+					q += d / dist * (CHAR_R - dist)
+	q.x = clampf(q.x, CHAR_R, world.x - CHAR_R)
+	q.y = clampf(q.y, CHAR_R, world.y - CHAR_R)
 	return q
 
 
 static func is_free(p: Vector2) -> bool:
-	if p.x < 16 or p.y < 30 or p.x > WORLD.x - 16 or p.y > WORLD.y - 10:
+	ensure()
+	if blocks_move(tile_at(p)):
 		return false
-	for o: Dictionary in obstacles():
-		var r: Rect2 = o["solid"]
-		if r.grow(CHAR_R + 3).has_point(p):
+	return resolve(p).distance_to(p) < 0.5
+
+
+static func is_bush(p: Vector2) -> bool:
+	return tile_at(p) == "%"
+
+
+static func blocks_bullet(p: Vector2) -> bool:
+	return blocks_bullet_tile(tile_at(p))
+
+
+## 두 점 사이에 벽이 없나 (4px 간격으로 훑는다)
+static func has_los(a: Vector2, b: Vector2) -> bool:
+	var d := b - a
+	var n := ceili(d.length() / 4.0)
+	for i in range(1, n):
+		if blocks_sight(tile_at(a + d * (float(i) / float(n)))):
 			return false
 	return true
 
 
-## 총알을 막는 것(나무 기둥, 노점, 분수대, 가로등, 벤치)이 이 점에 있나
-static func blocks_bullet(p: Vector2) -> bool:
-	for o: Dictionary in obstacles():
-		if int(o["kind"]) == Kind.FLOWERS:
-			continue
-		var r: Rect2 = o["solid"]
-		if r.has_point(p):
-			return true
-	return false
+## viewer가 target을 볼 수 있나: 시야 원 안 + 벽에 안 가림 + 수풀이면 가까울 때만
+static func sees(viewer: Vector2, target: Vector2, radius: float = VISION_R) -> bool:
+	var dist := viewer.distance_to(target)
+	if dist > radius:
+		return false
+	if is_bush(target) and dist > BUSH_R:
+		return false
+	return has_los(viewer + Vector2(0, -6), target + Vector2(0, -6))
 
 
 static func random_free_point(rng: RandomNumberGenerator) -> Vector2:
+	ensure()
 	for _i in 200:
-		var p := Vector2(rng.randf_range(20, WORLD.x - 20), rng.randf_range(34, WORLD.y - 14))
+		var t: Vector2i = _walk_tiles[rng.randi_range(0, _walk_tiles.size() - 1)]
+		var p := Vector2(t.x * TILE + rng.randf_range(4, TILE - 4), t.y * TILE + rng.randf_range(4, TILE - 4))
 		if is_free(p):
 			return p
-	return center + Vector2(0, 60)
+	return center
 
 
 static func random_point_near(rng: RandomNumberGenerator, from: Vector2, rmin: float, rmax: float) -> Vector2:
 	for _i in 30:
 		var a := rng.randf() * TAU
 		var p := from + Vector2(cos(a), sin(a)) * rng.randf_range(rmin, rmax)
+		if is_free(p) and has_los(from, p):
+			return p
+	for _i in 30:
+		var a := rng.randf() * TAU
+		var p := from + Vector2(cos(a), sin(a)) * rng.randf_range(rmin * 0.5, rmax)
 		if is_free(p):
 			return p
 	return random_free_point(rng)
 
 
-# ---------------------------------------------------------------- 밤 조명과 술래 시야
-# 서버(판정)와 클라이언트(어둠 셰이더)가 같은 값을 쓴다.
-
-const NEAR_R := 34.0 # 술래 발밑: 몸 주변은 항상 보인다
-const CONE_RANGE := 165.0 # 손전등 거리
-const CONE_HALF := 0.6 # 손전등 반각(라디안, 약 34도)
-
-static var _lights: Array = []
+static func _tile_point(t: Vector2i, rng: RandomNumberGenerator) -> Vector2:
+	return Vector2(t.x * TILE + rng.randf_range(4, TILE - 4), t.y * TILE + rng.randf_range(4, TILE - 4))
 
 
-## 밝은 곳 목록: [Vector2 위치, 반지름]. 가로등·노점·분수대 둘레는 누구나 보인다.
-static func lights() -> Array:
-	if not _lights.is_empty():
-		return _lights
-	var list: Array = []
-	for o: Dictionary in obstacles():
-		var p: Vector2 = o["pos"]
-		match int(o["kind"]):
-			Kind.LAMP:
-				list.append([p + Vector2(0, -4), 54.0])
-			Kind.STALL:
-				list.append([p + Vector2(0, 4), 40.0])
-			Kind.FOUNTAIN:
-				list.append([p, 46.0])
-	_lights = list
-	return list
+## 명소 근처 아무 곳
+static func random_hot_point(rng: RandomNumberGenerator) -> Vector2:
+	ensure()
+	if _hot_tiles.is_empty():
+		return random_free_point(rng)
+	for _i in 20:
+		var p := _tile_point(_hot_tiles[rng.randi_range(0, _hot_tiles.size() - 1)], rng)
+		if is_free(p):
+			return p
+	return random_free_point(rng)
 
 
-static func is_lit(p: Vector2) -> bool:
+## from 근처 수풀 (없으면 아무 곳)
+static func random_bush_near(rng: RandomNumberGenerator, from: Vector2, rmax: float) -> Vector2:
+	ensure()
+	for _i in 20:
+		if _bush_tiles.is_empty():
+			break
+		var t: Vector2i = _bush_tiles[rng.randi_range(0, _bush_tiles.size() - 1)]
+		var p := _tile_point(t, rng)
+		if p.distance_to(from) <= rmax and is_free(p):
+			return p
+	return random_point_near(rng, from, 40.0, rmax)
+
+
+## 가로등 불빛 안인가
+static func near_lamp(p: Vector2, r: float) -> bool:
 	for l: Array in lights():
-		if p.distance_to(l[0]) < float(l[1]) * 0.85:
+		if p.distance_to(l[0]) < r:
 			return true
 	return false
 
 
-## 술래가 이 위치를 또렷하게 볼 수 있나 (손전등 원뿔, 발밑, 조명 아래)
-static func seeker_sees(seeker_pos: Vector2, aim: float, p: Vector2) -> bool:
-	var d := p - seeker_pos
-	var dist := d.length()
-	if dist < NEAR_R:
-		return true
-	if dist < CONE_RANGE * 0.92 and absf(angle_difference(aim, d.angle())) < CONE_HALF * 0.92:
-		return true
-	return is_lit(p)
+## 격자 길찾기: from에서 to까지 경유점(타일 중심) 목록. 첫 점은 생략한다
+static func find_path(from: Vector2, to: Vector2) -> Array[Vector2]:
+	ensure()
+	if _astar == null:
+		_astar = AStarGrid2D.new()
+		_astar.region = Rect2i(0, 0, cols, rows)
+		_astar.cell_size = Vector2(TILE, TILE)
+		_astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
+		_astar.update()
+		for y in rows:
+			for x in cols:
+				if blocks_move(grid[y][x]):
+					_astar.set_point_solid(Vector2i(x, y), true)
+	var a := Vector2i(clampi(floori(from.x / TILE), 0, cols - 1), clampi(floori(from.y / TILE), 0, rows - 1))
+	var b := Vector2i(clampi(floori(to.x / TILE), 0, cols - 1), clampi(floori(to.y / TILE), 0, rows - 1))
+	var out: Array[Vector2] = []
+	if _astar.is_point_solid(a) or _astar.is_point_solid(b):
+		return out
+	var ids := _astar.get_id_path(a, b)
+	for i in range(1, ids.size()):
+		out.append(Vector2(ids[i].x * TILE + TILE * 0.5, ids[i].y * TILE + TILE * 0.5))
+	if not out.is_empty():
+		out[out.size() - 1] = to
+	return out

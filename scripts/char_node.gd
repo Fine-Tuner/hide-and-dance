@@ -14,9 +14,11 @@ var emote := 0
 var emote_age := 0.0
 var anim_t := 0.0
 var seen := true
-var dark := false
-var glint := false
+var running := false
+var exhausted := false
+var ally := false
 var glint_spr: Sprite2D
+var ally_dot: Node2D
 
 var body: Node2D
 var sprite: Sprite2D
@@ -42,12 +44,21 @@ func setup(p_id: int, p_outfit: int, pos: Vector2, label_text: String, font: Fon
 	sprite.centered = false
 	sprite.offset = Vector2(-8, -23)
 	body.add_child(sprite)
+	# 탈진하면 머리 위에 땀방울
 	glint_spr = Sprite2D.new()
-	glint_spr.texture = NightFx.twinkle()
-	glint_spr.position = Vector2(0, -27)
-	glint_spr.z_index = 40
+	glint_spr.texture = Art.sweat()
+	glint_spr.position = Vector2(6, -24)
+	glint_spr.z_index = 20
 	glint_spr.visible = false
 	add_child(glint_spr)
+	# 도망자 화면의 동료 표시 (발밑 초록 점)
+	ally_dot = Node2D.new()
+	ally_dot.z_index = 1
+	ally_dot.visible = false
+	ally_dot.draw.connect(func() -> void:
+		ally_dot.draw_rect(Rect2(-3, 1, 6, 2), Color8(90, 240, 130))
+		ally_dot.draw_rect(Rect2(-1, 0, 2, 4), Color8(90, 240, 130)))
+	add_child(ally_dot)
 	if label_text != "":
 		tag = Label.new()
 		tag.text = label_text
@@ -63,17 +74,16 @@ func setup(p_id: int, p_outfit: int, pos: Vector2, label_text: String, font: Fon
 		add_child(tag)
 
 
-func apply_state(pos: Vector2, p_facing: int, p_moving: bool, p_emote: int, p_dark: bool = false, p_glint: bool = false) -> void:
+func apply_state(pos: Vector2, p_facing: int, p_moving: bool, p_emote: int, p_running: bool = false, p_exhausted: bool = false, p_ally: bool = false) -> void:
 	target = pos
 	facing = p_facing
 	moving = p_moving
 	if p_emote != emote:
 		_set_emote(p_emote)
-	if p_dark != dark:
-		dark = p_dark
-		# 술래 손전등 밖: 누가 누군지 모르게 단색 실루엣
-		sprite.material = NightFx.silhouette_material() if dark else null
-	glint = p_glint
+	running = p_running
+	exhausted = p_exhausted
+	ally = p_ally
+	ally_dot.visible = ally
 	if not seen:
 		position = pos
 		seen = true
@@ -112,9 +122,12 @@ func _process(delta: float) -> void:
 	anim_t += delta
 	emote_age += delta
 	sprite.flip_h = facing < 0
+	if emote == 0:
+		body.rotation = 0.0
+		body.position = Vector2.ZERO
 	var f := 0
 	if moving:
-		f = 2 + int(anim_t * 8.0) % 4
+		f = 2 + int(anim_t * (14.0 if running else (5.0 if exhausted else 8.0))) % 4
 	else:
 		f = int(anim_t * 1.6) % 2
 	match emote:
@@ -143,9 +156,12 @@ func _process(delta: float) -> void:
 			body.rotation = 0.35 * sin(emote_age * 3.0)
 			body.position.y = 1.0
 	sprite.texture = frames[f]
-	glint_spr.visible = glint and int(anim_t * 6.0) % 3 != 0
-	if glint_spr.visible:
-		glint_spr.position = Vector2(sin(anim_t * 9.0) * 4.0, -27.0 - absf(sin(anim_t * 5.0)) * 4.0)
+	glint_spr.visible = exhausted
+	if exhausted:
+		glint_spr.position = Vector2(6, -24.0 + fmod(anim_t * 10.0, 6.0))
+		body.rotation = sin(anim_t * 4.0) * 0.06
+	elif running and emote == 0:
+		body.rotation = 0.12 * float(facing)
 
 
 func vanish() -> void:

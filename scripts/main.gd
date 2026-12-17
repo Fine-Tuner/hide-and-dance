@@ -15,6 +15,8 @@ var room_code_lbl: Label
 var copy_btn: Button
 var rooms_timer := 0.0
 var boxes: Array[Control] = []
+var help_lbl: Label
+var sub_lbl: Label
 var portrait := false
 var status_lbl: Label
 var lobby_list: Label
@@ -80,7 +82,7 @@ func _ready() -> void:
 func _setup_input() -> void:
 	var binds := {
 		"move_left": [KEY_A, KEY_LEFT], "move_right": [KEY_D, KEY_RIGHT],
-		"move_up": [KEY_W, KEY_UP], "move_down": [KEY_S, KEY_DOWN], "action": [KEY_SPACE, KEY_E],
+		"move_up": [KEY_W, KEY_UP], "move_down": [KEY_S, KEY_DOWN], "action": [KEY_SPACE, KEY_E], "run": [KEY_SHIFT],
 	}
 	for action: String in binds.keys():
 		if not InputMap.has_action(action):
@@ -137,6 +139,7 @@ func _build_menu() -> void:
 	sub.text = "NPC인 척 숨어라. 흥이 차오르면... 참을 수 없다!"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sub_lbl = sub
 	sub.add_theme_color_override("font_color", Color8(200, 200, 230))
 	box.add_child(sub)
 	name_edit = LineEdit.new()
@@ -195,10 +198,11 @@ func _build_menu() -> void:
 	box.add_child(status_lbl)
 	var help := Label.new()
 	var touch := DisplayServer.is_touchscreen_available() or OS.has_feature("web_android") or OS.has_feature("web_ios")
-	help.text = ("도망자: NPC인 척 걷고 멈추기. 흥 100%면 강제로 춤 폭발!\n술래: 수상한 사람을 탭해서 쏘기. NPC를 쏘면 기절." if touch
-		else "도망자: NPC인 척 걷고 멈추기. 흥 100%면 강제로 춤 폭발!\n술래: 손전등으로 찾아 클릭/Space로 쏘기. NPC를 쏘면 기절.")
+	help.text = ("도망자: NPC인 척 걷고 멈추기. 흥 100%면 강제로 춤 폭발! 달리면 지쳐요.\n술래: 시야가 좁아요. 음악 소리를 쫓아가 탭해서 쏘기. NPC를 쏘면 기절." if touch
+		else "도망자: NPC인 척 걷고 멈추기. 흥 100%면 강제로 춤 폭발! 달리면(Shift) 지쳐요.\n술래: 시야가 좁아요. 음악 소리를 쫓아가 클릭/Space로 쏘기. NPC를 쏘면 기절.")
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	help_lbl = help
 	help.add_theme_color_override("font_color", Color8(170, 170, 200))
 	box.add_child(help)
 
@@ -341,6 +345,14 @@ func _process(delta: float) -> void:
 		get_tree().root.content_scale_size = Vector2i(360, 640) if p else Vector2i(640, 360)
 		for b: Control in boxes:
 			b.custom_minimum_size.x = 330.0 if p else 400.0
+	# 가로로 든 폰: 화면 높이가 낮으니 설명은 접고 간격을 줄인다
+	var touch := DisplayServer.is_touchscreen_available() or OS.has_feature("web_android") or OS.has_feature("web_ios")
+	var short := touch and not portrait
+	if help_lbl != null:
+		help_lbl.visible = not short
+		sub_lbl.visible = not short
+		for b: Control in boxes:
+			b.add_theme_constant_override("separation", 3 if short else 6)
 	if menu.visible:
 		rooms_timer -= delta
 		if rooms_timer <= 0.0:

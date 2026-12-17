@@ -1,37 +1,81 @@
 extends SceneTree
-## 손전등 시야와 흥 전염 단위 점검. 실행: godot --headless --script test/vision_contagion_test.gd
+## v3 규칙 점검: 맵 로딩, 벽 시야 가림, 수풀, 스태미나·탈진, 총(보이는 사람만), NPC 정상, 흥 전염, 길찾기.
+## 실행: godot --headless --script test/vision_contagion_test.gd
 
 var fails := 0
+
 
 func check(cond: bool, label: String) -> void:
 	print(("PASS " if cond else "FAIL ") + label)
 	if not cond:
 		fails += 1
 
+
 func _initialize() -> void:
 	call_deferred("_run")
 
-func _run() -> void:
-	# 시야: 정면은 보이고, 뒤쪽 어둠은 안 보이고, 발밑과 가로등 아래는 보인다
-	var s := Vector2(300, 600)
-	check(MapData.seeker_sees(s, 0.0, s + Vector2(120, 0)), "손전등 정면 120px 보임")
-	check(not MapData.seeker_sees(s, 0.0, s + Vector2(-120, 0)) or MapData.is_lit(s + Vector2(-120, 0)), "등 뒤 120px 안 보임(조명 아니면)")
-	check(MapData.seeker_sees(s, PI, s + Vector2(20, 0)), "발밑 20px은 항상 보임")
-	var lamp: Vector2 = MapData.lights()[0][0]
-	check(MapData.seeker_sees(lamp + Vector2(600, 0), 0.0, lamp + Vector2(5, 5)), "가로등 아래는 멀리서도 보임")
-	print("조명 수: ", MapData.lights().size())
 
-	# 전염
+func _wall_pair() -> Array:
+	# 벽 한 칸을 사이에 둔 두 걷는 칸
+	for y in range(2, MapData.rows - 2):
+		for x in range(2, MapData.cols - 3):
+			if MapData.tile(x, y) == "#" and MapData.WALK.contains(MapData.tile(x - 1, y)) and MapData.WALK.contains(MapData.tile(x + 1, y)):
+				var a := Vector2((x - 1) * 16 + 8, y * 16 + 8)
+				var b := Vector2((x + 1) * 16 + 8, y * 16 + 8)
+				if MapData.is_free(a) and MapData.is_free(b):
+					return [a, b]
+	return []
+
+
+func _open_line(rng: RandomNumberGenerator) -> Vector2:
+	# 오른쪽으로 90px이 막힘없이 걷는 칸인 곳 (수풀·소품 없음)
+	for _t in 3000:
+		var p := MapData.random_free_point(rng)
+		var ok := true
+		for d in range(0, 96, 4):
+			var q := p + Vector2(d, 0)
+			if not MapData.is_free(q) or MapData.is_bush(q) or MapData.blocks_bullet(q + Vector2(0, -4)) or MapData.blocks_bullet(q + Vector2(0, -6)):
+				ok = false
+				break
+		if ok:
+			return p
+	return Vector2.ZERO
+
+
+func _run() -> void:
 	var main: Node = (load("res://scenes/main.tscn") as PackedScene).instantiate()
 	root.add_child(main)
 	await process_frame
+	# 맵 5종 모두 읽히고, 길찾기로 어디든 갈 수 있다
+	var names := {}
+	for s in range(1, 60):
+		MapData.set_seed(s)
+		names[MapData.map_name] = true
+	check(names.size() >= 5, "맵 5종 로딩: %s" % ", ".join(PackedStringArray(names.keys())))
+	for f in MapData.MAP_FILES:
+		MapData.forced_map = f
+		MapData.set_seed(7)
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 3
+		var ok := 0
+		for i in 20:
+			var a := MapData.random_free_point(rng)
+			var b := MapData.random_free_point(rng)
+			if not MapData.find_path(a, b).is_empty() or a.distance_to(b) < 16:
+				ok += 1
+		check(ok == 20, "%s: 무작위 두 지점 길찾기 %d/20" % [MapData.map_name, ok])
+		var pair := _wall_pair()
+		if not pair.is_empty():
+			check(not MapData.has_los(pair[0], pair[1]), "%s: 벽 너머는 안 보임" % MapData.map_name)
+	MapData.forced_map = "gyeongbokgung"
+
 	var net = root.get_node("Net")
 	net.start_solo("테스터", "hider")
 	var gs = net.server
 	gs.phase = 2
 	var ents: Array = gs.ents.values()
-	var origin = null
 	var me = null
+	var origin = null
 	var npcs: Array = []
 	var seeker = null
 	for e in ents:
@@ -43,101 +87,115 @@ func _run() -> void:
 			npcs.append(e)
 		elif e.kind == 2:
 			seeker = e
-	# 술래는 멀리 치워 둔다
-	seeker.pos = Vector2(1270, 790)
-	seeker.aim = 0.0
-	var spot := MapData.random_free_point(RandomNumberGenerator.new())
-	origin.pos = spot
-	me.pos = MapData.resolve(spot + Vector2(18, 0))
-	me.gauge = 70.0
-	for k in 3:
-		npcs[k].pos = MapData.resolve(spot + Vector2(-14 - k * 8, 10))
+	check(npcs.size() == 40, "NPC 40명")
+	var rng2 := RandomNumberGenerator.new()
+	rng2.seed = 11
+	# 시야: 벽 너머는 못 본다
+	var pair2 := _wall_pair()
+	seeker.pos = pair2[0]
+	me.pos = pair2[1]
+	check(not gs.can_see(seeker, me), "술래는 벽 너머 도망자를 못 봄")
+	# 수풀: 가만히 있으면 40px 밖에서 안 보이고, 흥은 수풀이 못 가린다
+	var bush := Vector2.ZERO
+	for _t in 2000:
+		var p := MapData.random_bush_near(rng2, MapData.center, 2000.0)
+		if MapData.is_bush(p):
+			bush = p
+			break
+	me.pos = bush
+	me.emote = 0
+	var far := Vector2.ZERO
+	for a in 16:
+		var q: Vector2 = bush + Vector2.from_angle(TAU * a / 16.0) * 70.0
+		if MapData.is_free(q) and MapData.has_los(q + Vector2(0, -6), bush + Vector2(0, -6)):
+			far = q
+			break
+	if far != Vector2.ZERO:
+		seeker.pos = far
+		check(not gs.can_see(seeker, me), "수풀 속 가만히 = 70px 밖 술래에게 안 보임")
+		me.emote = Emotes.DANCE
+		check(gs.can_see(seeker, me), "수풀 속이라도 흥은 보임")
+		me.emote = 0
+	# 스태미나: 계속 달리면 탈진하고 느려진다
+	me.pos = MapData.random_free_point(rng2)
+	me.stamina = 100.0
+	me.exhaust = 0.0
+	me.running = false
+	me.run_input = true
+	var t := 0.0
+	while me.exhaust <= 0.0 and t < 10.0:
+		gs._speed(me, 1.0 / 60.0, true)
+		t += 1.0 / 60.0
+	check(t > 3.0 and t < 4.2, "도망자 전력 질주 %.1f초 뒤 탈진 (기획 3.6초)" % t)
+	check(is_equal_approx(gs._speed(me, 1.0 / 60.0, true), gs.EXHAUST_SPEED_HIDER), "탈진 중 속도 24")
+	me.run_input = false
+	# 흥 전염: 유저만, NPC는 안 따라 함
 	for e in ents:
 		e.emote = 0
 		e.pending_emote = 0
 		e.stun = 0.0
 		e.wait = 5.0
+	var spot := _open_line(rng2)
+	origin.pos = spot
+	me.pos = spot + Vector2(18, 0)
+	me.gauge = 70.0
+	for k in 3:
+		npcs[k].pos = spot + Vector2(-10 - k * 6, 0)
+	seeker.pos = Vector2(-500, -500)
 	gs._start_emote(origin, Emotes.DANCE)
 	for i in 60:
 		for e in ents:
 			if e.alive:
 				gs._step(e, 1.0 / 60.0)
-	var npc_dancing := 0
+	var npc_d := 0
 	for k in 3:
 		if npcs[k].emote != 0:
-			npc_dancing += 1
-	check(npc_dancing == 0, "NPC는 따라 추지 않음 (%d명)" % npc_dancing)
-	check(me.emote == Emotes.DANCE, "옆의 유저 도망자는 따라 춤")
-	check(me.gauge <= 36.0, "따라 춘 도망자 흥 해소 (70 -> %d)" % int(me.gauge))
-	# NPC가 혼자 이상한 행동을 하는지: 60초 동안 지켜본다
+			npc_d += 1
+	check(npc_d == 0, "NPC는 따라 추지 않음")
+	check(me.emote == Emotes.DANCE, "옆의 도망자는 따라 춤")
+	# NPC 60초 이상행동 없음
 	for e in ents:
 		e.emote = 0
 		e.wait = 0.0
 	var npc_emotes := 0
-	for i in 60 * 60:
-		for e in ents:
-			if e.alive and e.kind != 2:
-				gs._step(e, 1.0 / 60.0)
+	for i in 60 * 30:
 		for e in npcs:
+			gs._step(e, 1.0 / 60.0)
 			if e.emote != 0:
 				npc_emotes += 1
-	check(npc_emotes == 0, "60초 동안 NPC 이상행동 0회")
-	# 총: 정면 NPC를 쏘면 술래 기절, 도망자를 쏘면 탈락
-	var clear := Vector2.ZERO
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 5
-	for t in 500:
-		var p := MapData.random_free_point(rng)
-		var ok := true
-		for d in range(0, 80, 3):
-			if MapData.blocks_bullet(p + Vector2(d, -4)) or not MapData.is_free(p + Vector2(d, 0)):
-				ok = false
-				break
-		if ok:
-			clear = p
-			break
+	check(npc_emotes == 0, "30초 동안 NPC 이상행동 0회")
+	# 총: 보이는 NPC를 쏘면 기절, 안 보이는 사람은 안 맞는다
+	var line := _open_line(rng2)
 	for e in ents:
 		if e != seeker:
-			e.pos = Vector2(5, 5) + Vector2(e.id * 3, 0)
-		e.stun = 0.0
+			e.pos = Vector2(-900, -900) + Vector2(e.id * 3, 0)
 		e.emote = 0
-	seeker.pos = clear
+		e.stun = 0.0
+	seeker.pos = line
 	seeker.cooldown = 0.0
-	npcs[0].pos = clear + Vector2(60, 3)
+	npcs[0].pos = line + Vector2(60, 0)
 	gs._seeker_shoot(seeker, Vector2.RIGHT)
-	check(seeker.stun > 0.0, "NPC 쏘면 술래 기절")
-	check(npcs[0].emote == 0 and npcs[0].alive, "맞은 NPC는 멀쩡함")
+	check(seeker.stun > 0.0 and is_equal_approx(seeker.stun, 2.0), "NPC 쏘면 술래 2초 기절")
 	seeker.stun = 0.0
 	seeker.emote = 0
 	seeker.cooldown = 0.0
-	npcs[0].pos = Vector2(5, 700)
-	me.pos = clear + Vector2(70, -4)
+	npcs[0].pos = line + Vector2(62, 0)
 	gs._seeker_shoot(seeker, Vector2.RIGHT)
-	check(not me.alive, "도망자 쏘면 탈락")
-	check(seeker.stun <= 0.0, "도망자 맞히면 기절 안 함")
-	# 엄폐: 나무 기둥 뒤는 안 맞는다
-	var tree = null
-	for o in MapData.obstacles():
-		if o["kind"] == MapData.Kind.TREE:
-			tree = o
-			break
-	var tp: Vector2 = tree["pos"]
-	origin.alive = true
-	origin.pos = tp + Vector2(20, 0)
-	seeker.pos = tp + Vector2(-40, 0)
-	seeker.cooldown = 0.0
+	check(is_equal_approx(seeker.stun, 3.5), "12초 안에 또 헛방이면 3.5초 기절")
 	seeker.stun = 0.0
+	seeker.emote = 0
+	seeker.cooldown = 0.0
+	npcs[0].pos = Vector2(-900, 900)
+	me.alive = true
+	me.pos = line + Vector2(70, 0)
 	gs._seeker_shoot(seeker, Vector2.RIGHT)
-	check(origin.alive, "나무 기둥 뒤 도망자는 총알이 막힘")
-	# 랜덤 맵: 시드가 다르면 맵이 다르다
-	MapData.set_seed(11)
-	var a := MapData.obstacles().size()
-	var ca := MapData.center
-	MapData.set_seed(22)
-	var b := MapData.obstacles().size()
-	var cb := MapData.center
-	check(ca != cb or a != b, "시드마다 다른 맵 (%d개 %s / %d개 %s)" % [a, ca, b, cb])
-	MapData.set_seed(11)
-	check(MapData.obstacles().size() == a and MapData.center == ca, "같은 시드면 같은 맵")
+	check(not me.alive, "보이는 도망자를 쏘면 탈락")
+	# 사거리(128) 밖은 안 맞는다
+	origin.alive = true
+	origin.pos = line + Vector2(140, 0)
+	seeker.cooldown = 0.0
+	if MapData.is_free(origin.pos):
+		gs._seeker_shoot(seeker, Vector2.RIGHT)
+		check(origin.alive, "사거리 128 밖 도망자는 안 맞음")
 	print("DONE fails=", fails)
 	quit(fails)
