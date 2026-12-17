@@ -169,10 +169,11 @@ func _build_map() -> void:
 	ground.texture = MapArt.bake_ground()
 	bushes.texture = MapArt.bake_bushes()
 	var w := MapData.world
-	cam.limit_left = -90
-	cam.limit_top = -70
-	cam.limit_right = int(w.x) + 90
-	cam.limit_bottom = int(w.y) + 150
+	# 맵 가장자리에서도 내 캐릭터가 조이스틱·버튼·게이지 밑에 깔리지 않게 (세로 화면 기준 여유)
+	cam.limit_left = -140
+	cam.limit_top = -160
+	cam.limit_right = int(w.x) + 140
+	cam.limit_bottom = int(w.y) + 320
 	for o: Dictionary in MapData.obstacles():
 		var kind: int = o["kind"]
 		var tex := Art.prop(kind, int(o["seed"]))
